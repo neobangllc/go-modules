@@ -7,6 +7,11 @@ top-level [VERSIONING.md](../../VERSIONING.md).
 
 ## [Unreleased]
 
+### Fixed
+
+- Preserve the remaining trial across subscription plan and billing interval
+  changes, with no payment due until the original trial ends.
+
 ## [v0.3.0] — 2026-11-18
 
 ### Breaking
