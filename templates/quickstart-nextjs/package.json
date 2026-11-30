@@ -10,13 +10,13 @@
     "test": "node scripts/run-tests.mjs",
     "build": "next build",
     "start": "next start",
-    "lint": "next lint",
+    "lint": "eslint .",
     "verify": "npm run test && npm run lint && npm run build && node scripts/check-public-content.mjs"
   },
   "dependencies": {
     "@fontsource-variable/manrope": "5.3.0",
     "@fontsource-variable/newsreader": "5.3.0",
-    "next": "15.5.29",
+    "next": "16.4.6",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },
@@ -24,8 +24,8 @@
     "@types/node": "20.17.57",
     "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
-    "eslint": "8.57.1",
-    "eslint-config-next": "15.5.27",
+    "eslint": "9.39.5",
+    "eslint-config-next": "16.4.6",
     "typescript": "5.6.3"
   },
   "overrides": {
