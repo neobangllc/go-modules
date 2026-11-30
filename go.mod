@@ -2,6 +2,8 @@ module github.com/brizenchi/go-modules
 
 go 1.26.9
 
+toolchain go1.26.11
+
 require (
 	github.com/XSAM/otelsql v0.44.0
 	github.com/aliyun/aliyun-oss-go-sdk v3.0.2+incompatible

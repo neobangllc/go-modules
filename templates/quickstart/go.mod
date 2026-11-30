@@ -2,6 +2,8 @@ module github.com/brizenchi/quickstart-template
 
 go 1.26.9
 
+toolchain go1.26.11
+
 require (
 	github.com/brizenchi/go-modules v0.3.0
 	github.com/gin-gonic/gin v1.12.0
