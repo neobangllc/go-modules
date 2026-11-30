@@ -19,7 +19,7 @@ export const metadata: Metadata = {
 export default async function RootLayout({ children }: { children: React.ReactNode }) {
   const presentation=await websitePresentation();
   return (
-    <html lang="zh-CN" suppressHydrationWarning>
+    <html lang="zh-CN" data-scroll-behavior="smooth" suppressHydrationWarning>
       <body>
         <SitePresentationProvider value={presentation}><NavigationData locales={["zh"]}><LocaleProvider initialLocale="zh">{children}<SiteExtensions /></LocaleProvider></NavigationData></SitePresentationProvider>
       </body>

@@ -20,7 +20,7 @@ export const articleLanguageMetadata: Metadata = { metadataBase: new URL(siteOri
 export async function ArticleLanguageLayout({ locale, children }: { locale: ContentLocale; children: React.ReactNode }) {
   const presentation = await websitePresentation();
   return (
-    <html lang={languageTags[locale]} suppressHydrationWarning>
+    <html lang={languageTags[locale]} data-scroll-behavior="smooth" suppressHydrationWarning>
       <body>
         <SitePresentationProvider value={presentation}><NavigationData locales={["en"]}><LocaleProvider initialLocale="en">{children}<SiteExtensions /></LocaleProvider></NavigationData></SitePresentationProvider>
       </body>
