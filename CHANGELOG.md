@@ -3,6 +3,29 @@
 Repository-level releases of the root module. Per-package details live in each
 package's `CHANGELOG.md`; versioning rules are in [VERSIONING.md](VERSIONING.md).
 
+## [v0.3.1] — 2026-11-30
+
+Patch release: one billing fix and dependency updates. No public API, database
+or configuration changes; upgrade with
+`go get github.com/brizenchi/go-modules@v0.3.1`.
+
+### Fixed
+
+- `modules/billing`: changing plan or billing interval during a Stripe trial
+  keeps the original `trial_end` with nothing due until it ends, instead of
+  failing with `subscription_update_trial_after_billing_cycle_anchor` (upgrades)
+  or being scheduled for the end of the trial (downgrades, yearly → monthly).
+  Only products with `TrialDays > 0` are affected (#35).
+
+### Security
+
+- Dependency updates (#33), including OpenTelemetry v1.47.0 / contrib v0.72.0,
+  `jackc/pgx/v5` v5.13.0 (GHSA-w9rp-vfrh-q8vv), `redis/go-redis/v9` v9.23.0,
+  AWS SDK v2, `gorm` v1.31.2 and `golang.org/x/{crypto,net}`. Modules that
+  depend on go-modules get these minimum versions automatically.
+- `templates/quickstart-nextjs`: `next` 15.5.29 (#31). The frontend is copied,
+  not imported, so existing products update `next` in their own copy.
+
 ## [v0.3.0] — 2026-11-18
 
 First release of the single root module and of the template-owned composition
