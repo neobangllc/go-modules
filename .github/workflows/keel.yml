@@ -16,15 +16,15 @@ permissions:
 jobs:
   commits:
     name: commits
-    uses: brizenchi/keel/.github/workflows/pr-title.yml@v2
+    uses: neobangllc/keel/.github/workflows/pr-title.yml@v2
 
   secrets:
     name: secrets
-    uses: brizenchi/keel/.github/workflows/secrets.yml@v2
+    uses: neobangllc/keel/.github/workflows/secrets.yml@v2
 
   go-root:
     name: go-root
-    uses: brizenchi/keel/.github/workflows/go.yml@v2
+    uses: neobangllc/keel/.github/workflows/go.yml@v2
     with:
       working-directory: "."
       packages: "./foundation/... ./modules/..."
@@ -32,14 +32,14 @@ jobs:
 
   go-templates-quickstart:
     name: go-templates-quickstart
-    uses: brizenchi/keel/.github/workflows/go.yml@v2
+    uses: neobangllc/keel/.github/workflows/go.yml@v2
     with:
       working-directory: "templates/quickstart"
       lint: false
 
   node-templates-quickstart-nextjs:
     name: node-templates-quickstart-nextjs
-    uses: brizenchi/keel/.github/workflows/node.yml@v2
+    uses: neobangllc/keel/.github/workflows/node.yml@v2
     with:
       working-directory: "templates/quickstart-nextjs"
       scripts: "verify"
