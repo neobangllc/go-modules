@@ -12,7 +12,9 @@ const ENV_KEYS = [
   "NEXT_PUBLIC_DEFAULT_INTERVAL",
   "NEXT_PUBLIC_DEFAULT_CREDITS_QUANTITY",
   "NEXT_PUBLIC_STRIPE_SUCCESS_PATH",
-  "NEXT_PUBLIC_STRIPE_CANCEL_PATH"
+  "NEXT_PUBLIC_STRIPE_CANCEL_PATH",
+  "NEXT_PUBLIC_ADMIN_ONLY",
+  "NEXT_PUBLIC_WEBSITE_URL"
 ] as const;
 
 function loadEnvModule(overrides: Partial<Record<(typeof ENV_KEYS)[number], string>>) {
@@ -46,6 +48,8 @@ test("env defaults are stable and normalized", () => {
   assert.equal(env.appEnv.defaultCreditsQuantity, 1);
   assert.equal(env.appEnv.stripeSuccessPath, "/billing?checkout=success");
   assert.equal(env.appEnv.stripeCancelPath, "/billing?checkout=cancelled");
+  assert.equal(env.appEnv.adminOnly, false);
+  assert.equal(env.appEnv.websiteUrl, "");
   assert.equal(env.apiUrl("auth/send-code"), "http://localhost:8080/api/v1/auth/send-code");
   assert.equal(env.appUrl("login"), "http://localhost:3000/login");
 });
@@ -93,4 +97,11 @@ test("invalid credits quantity falls back to default", () => {
 test("a blank brand override preserves the configured public brand", () => {
   const env = loadEnvModule({ NEXT_PUBLIC_APP_NAME: "   " });
   assert.equal(env.appEnv.appName, "SaaS Starter");
+});
+
+test("an admin-only deployment is opt-in and links back to a normalized website origin", () => {
+  const env = loadEnvModule({ NEXT_PUBLIC_ADMIN_ONLY: " TRUE ", NEXT_PUBLIC_WEBSITE_URL: " https://www.example.com/ " });
+  assert.equal(env.appEnv.adminOnly, true);
+  assert.equal(env.appEnv.websiteUrl, "https://www.example.com");
+  assert.equal(loadEnvModule({ NEXT_PUBLIC_ADMIN_ONLY: "no" }).appEnv.adminOnly, false);
 });

@@ -15,6 +15,20 @@ Stripe 订阅与积分计费、邀请推荐和 Resend 邮件能力；前端包�
 账户中心的桌面侧栏、移动导航和头像菜单都不会因为当前用户拥有管理员角色而
 变成运营导航。管理员通过 `/admin` 单独进入后台。
 
+### 后台单独部署到自己的域名
+
+产品官网不用这个模板、只想用它的后台时，把同一个模板再部署一份，设置
+`NEXT_PUBLIC_ADMIN_ONLY=true`，例如部署到 `https://admin.example.com`：
+
+- 后台在根路径：`/` 是运营概览（未登录时是管理员登录），`/users`、`/articles/12`、`/settings`
+  对应原来的 `/admin/users` 等。旧的 `/admin/*` 链接会跳到去掉 `/admin` 的地址。
+- 官网、文档、账户中心等页面都不提供；整站每个响应带 `X-Robots-Tag: noindex, nofollow`，
+  站点地图为空，`llms.txt` 返回 404。
+- `NEXT_PUBLIC_WEBSITE_URL` 填产品官网地址，后台里的「访问网站」「前往账户中心」「后台使用指南」
+  指向那里；不填则不显示这些链接。
+- `NEXT_PUBLIC_APP_URL` 填后台自己的地址；后端的 `APP_HTTP_ALLOWED_ORIGINS` 要包含它。
+- 这两个变量在构建时生效，修改后需要重新构建。
+
 后台使用独立的**管理员邮箱 + 密码**登录。仅在后端环境中设置
 `APP_AUTH_ADMIN_EMAIL` 与 `APP_AUTH_ADMIN_PASSWORD` 后重启，密码长度为 12–72 字节；
 不要将密码放入前端 `.env.local` 或任何 `NEXT_PUBLIC_*` 变量。前端根据
@@ -127,6 +141,10 @@ NEXT_PUBLIC_DEFAULT_INTERVAL=monthly
 NEXT_PUBLIC_DEFAULT_CREDITS_QUANTITY=1
 NEXT_PUBLIC_STRIPE_SUCCESS_PATH=/billing?checkout=success
 NEXT_PUBLIC_STRIPE_CANCEL_PATH=/billing?checkout=cancelled
+
+# 可选：后台单独部署到自己的域名（见「后台单独部署到自己的域名」）
+# NEXT_PUBLIC_ADMIN_ONLY=true
+# NEXT_PUBLIC_WEBSITE_URL=https://www.example.com
 ```
 
 后端 OAuth 配置示例：

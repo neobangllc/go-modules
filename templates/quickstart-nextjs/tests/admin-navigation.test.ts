@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { activeAdminSection, adminSectionHref, adminSections } from "../lib/admin-navigation";
+import { activeAdminSection, adminHref, adminSectionHref, adminSections, websiteHref } from "../lib/admin-navigation";
 import { isWorkspacePath, workspaceNavItems } from "../lib/workspace";
 
 test("administrator sections belong to a separate route space from the customer workspace", () => {
@@ -33,4 +33,30 @@ test("admin navigation has five primary destinations and retains legacy route re
  for(const section of adminSections)assert.ok(grouped.includes(adminPrimarySection(section)!));
   for (const group of adminNavigationGroups) assert.ok(group.label.en && group.label.zh);
   for (const section of adminSections) assert.ok(adminSectionDescriptions[section].en && adminSectionDescriptions[section].zh);
+});
+
+test("an admin-only deployment serves the console at the root and still recognizes old /admin links", () => {
+  assert.equal(adminHref("", true), "/");
+  assert.equal(adminHref("/users?view=payments", true), "/users?view=payments");
+  assert.equal(adminHref("/articles/12", false), "/admin/articles/12");
+  for (const section of adminSections) {
+    const path = adminSectionHref(section, true);
+    assert.doesNotMatch(path, /^\/admin(?:\/|$)/);
+    assert.equal(activeAdminSection(path, true), section);
+    assert.equal(activeAdminSection(adminSectionHref(section, false), true), section);
+  }
+  assert.equal(adminSectionHref("overview", true), "/");
+  assert.equal(activeAdminSection("/articles/new", true), "articles");
+  assert.equal(activeAdminSection("/admin/articles/new", true), "articles");
+  assert.equal(activeAdminSection("/users?view=payments#list", true), "users");
+  for (const path of ["/account", "/pricing", "/articles", "/settings/extra", "/administrator"]) {
+    assert.equal(activeAdminSection(path, true), path === "/articles" ? "articles" : null);
+  }
+});
+
+test("links from the console to the customer website follow the deployment", () => {
+  assert.equal(websiteHref("/account", false, ""), "/account");
+  assert.equal(websiteHref("/", true, "https://www.example.com"), "https://www.example.com");
+  assert.equal(websiteHref("/docs/admin", true, "https://www.example.com"), "https://www.example.com/docs/admin");
+  assert.equal(websiteHref("/account", true, ""), null);
 });

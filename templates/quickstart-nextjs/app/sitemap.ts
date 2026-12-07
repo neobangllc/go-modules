@@ -3,8 +3,10 @@ import { exposedSitemapEntries, languageAlternates, sitemapEntries, canonicalURL
 import { publishedDirectories, publishedIndex, isManagedPath } from "@/lib/public-content";
 import { isEditorialPath } from "@/lib/content-discovery";
 import { contentHref, contentLocales, isInterfaceLocale, stripLocalePrefix } from "@/lib/locale";
+import { appEnv } from "@/lib/env";
 export const revalidate=30;
 export default async function sitemap():Promise<MetadataRoute.Sitemap>{
+ if(appEnv.adminOnly)return [];
  const [indexes,enDirectories,zhDirectories]=await Promise.all([Promise.all(contentLocales.map(locale=>publishedIndex(locale))),publishedDirectories("en"),publishedDirectories("zh")]);
  const directories={en:enDirectories,zh:zhDirectories};
  if(indexes.some(rows=>rows===null))return exposedSitemapEntries(sitemapEntries(),directories);

@@ -4,7 +4,7 @@ import { usePathname } from "next/navigation";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { LocalizedLink as Link } from "./localized-link";
 import { ApiError, logout } from "@/lib/api";
-import { activeAdminSection, adminPrimarySection, adminNavigationGroups, adminSectionHref, adminSectionIcons, adminSectionNames } from "@/lib/admin-navigation";
+import { activeAdminSection, adminHref, adminPrimarySection, adminNavigationGroups, adminSectionHref, adminSectionIcons, adminSectionNames, websiteHref } from "@/lib/admin-navigation";
 import { getOperatorAuthorization } from "@/lib/operations-api";
 import { useSitePresentation } from "./site-presentation";
 import { appEnv } from "@/lib/env";
@@ -49,7 +49,7 @@ function AdminIdentity({ email, name, busy, onSignOut }: { email: string; name: 
     </summary>
     <div className={styles.identityPopover}>
       <div className={styles.identityDetails}><strong>{t({ en: "Administrator", zh: "管理员" })}</strong><span>{email}</span></div>
-      <Link href="/"><InterfaceIcon name="arrow" />{t({ en: "View website", zh: "访问网站" })}</Link>
+      {websiteHref("/") ? <Link href={websiteHref("/")!}><InterfaceIcon name="arrow" />{t({ en: "View website", zh: "访问网站" })}</Link> : null}
       <button type="button" onClick={onSignOut} disabled={busy}><InterfaceIcon name="logout" />{busy ? <PendingLabel>{t({ en: "Signing out…", zh: "正在退出…" })}</PendingLabel> : t({ en: "Sign out", zh: "退出登录" })}</button>
     </div>
   </details>;
@@ -82,16 +82,16 @@ export function AdminShell({ children }: { children: ReactNode }) {
   </Link>;
   const header = <header className={styles.topbar}><div className={styles.headerInner}>{brand}<div className={styles.account}>{languageSwitch}{ready && isAdmin && access.data ? <AdminIdentity email={session?.user.email || ""} name={session?.user.username || ""} busy={action.busy} onSignOut={signOut} /> : null}</div></div></header>;
 
-  if (!ready || (isAdmin && !access.data && !access.error)) return <div className={styles.entry}>{header}<main className={styles.entryLoading} aria-busy="true"><PendingLabel>{t({ en: "Checking administrator access…", zh: "正在验证管理员权限…" })}</PendingLabel><div className="button-row"><Link className="button" href="/">{t({ en: "Back to website", zh: "返回网站" })}</Link>{token ? <button type="button" className="button" onClick={signOut}>{t({ en: "Sign out", zh: "退出登录" })}</button> : null}</div></main></div>;
+  if (!ready || (isAdmin && !access.data && !access.error)) return <div className={styles.entry}>{header}<main className={styles.entryLoading} aria-busy="true"><PendingLabel>{t({ en: "Checking administrator access…", zh: "正在验证管理员权限…" })}</PendingLabel><div className="button-row">{websiteHref("/") ? <Link className="button" href={websiteHref("/")!}>{t({ en: "Back to website", zh: "返回网站" })}</Link> : null}{token ? <button type="button" className="button" onClick={signOut}>{t({ en: "Sign out", zh: "退出登录" })}</button> : null}</div></main></div>;
   const unavailable = isAdmin && access.error && !(access.error instanceof ApiError && access.error.status === 403);
   if (!isAdmin || access.error) return <div className={styles.entry}>{header}
     <main className={styles.loginCard}>
       <span className={styles.eyebrow}>{t({ en: "Website administration", zh: "网站管理" })}</span>
       <h1>{!session ? t({ en: "Administrator sign-in", zh: "管理员登录" }) : unavailable ? t({ en: "Administration is temporarily unavailable", zh: "管理后台暂时无法连接" }) : t({ en: "Administrator access required", zh: "需要管理员权限" })}</h1>
       <p>{!session ? t({ en: "Sign in with your administrator account to manage this website.", zh: "使用管理员账号登录，管理网站的用户、订阅与服务配置。" }) : unavailable ? t({ en: "We couldn't connect to the administration service. Check your connection and try again.", zh: "暂时无法连接管理服务，请检查网络后重试。" }) : t({ en: "This account cannot access website management. Your personal account is available separately.", zh: "当前账号没有网站管理权限，可前往账户中心管理个人账户。" })}</p>
-      {!session ? <AdminSignInPanel /> : <div className="button-row"><Link className="button primary" href="/account">{t({ en: "My account", zh: "前往账户中心" })}</Link><button className="button" type="button" disabled={action.busy} onClick={signOut}>{t({ en: "Use another account", zh: "切换账号" })}</button></div>}
+      {!session ? <AdminSignInPanel /> : <div className="button-row">{websiteHref("/account") ? <Link className="button primary" href={websiteHref("/account")!}>{t({ en: "My account", zh: "前往账户中心" })}</Link> : null}<button className="button" type="button" disabled={action.busy} onClick={signOut}>{t({ en: "Use another account", zh: "切换账号" })}</button></div>}
       <ConsoleError error={access.error} retry={isAdmin ? () => void access.refresh() : undefined} /><ConsoleError error={action.error} />
-      <Link className={styles.publicLink} href="/">{t({ en: "Back to website", zh: "返回网站" })}<span aria-hidden="true"> ↗</span></Link>
+      {websiteHref("/") ? <Link className={styles.publicLink} href={websiteHref("/")!}>{t({ en: "Back to website", zh: "返回网站" })}<span aria-hidden="true"> ↗</span></Link> : null}
     </main>
   </div>;
 
@@ -106,8 +106,8 @@ export function AdminShell({ children }: { children: ReactNode }) {
   }
   return <div className={styles.shell}>
     <a className="skip-content" href="#admin-content">{t({ en: "Skip to content", zh: "跳到正文" })}</a>{header}
-    <div className={styles.container}><div className={styles.breadcrumb}><button type="button" className={styles.mobileTrigger} aria-label={t({ en: "Open administrator navigation", zh: "打开后台导航" })} aria-haspopup="dialog" aria-expanded={navOpen} onClick={() => setNavOpen(true)}><InterfaceIcon name="menu" /></button><Link href="/admin">{t({ en: "Administration", zh: "管理后台" })}</Link>{current && current !== "overview" ? <><span aria-hidden="true">/</span><span>{t(adminSectionNames[current])}</span></> : null}</div>
-      <div className={styles.grid}><aside className={styles.sidebar}>{navigation()}<Link className={styles.supportLink} href="/docs/admin">{t({ en: "Administration guide", zh: "后台使用指南" })}<span aria-hidden="true">↗</span></Link></aside>
+    <div className={styles.container}><div className={styles.breadcrumb}><button type="button" className={styles.mobileTrigger} aria-label={t({ en: "Open administrator navigation", zh: "打开后台导航" })} aria-haspopup="dialog" aria-expanded={navOpen} onClick={() => setNavOpen(true)}><InterfaceIcon name="menu" /></button><Link href={adminHref()}>{t({ en: "Administration", zh: "管理后台" })}</Link>{current && current !== "overview" ? <><span aria-hidden="true">/</span><span>{t(adminSectionNames[current])}</span></> : null}</div>
+      <div className={styles.grid}><aside className={styles.sidebar}>{navigation()}{websiteHref("/docs/admin") ? <Link className={styles.supportLink} href={websiteHref("/docs/admin")!}>{t({ en: "Administration guide", zh: "后台使用指南" })}<span aria-hidden="true">↗</span></Link> : null}</aside>
         <main id="admin-content" tabIndex={-1} className={styles.content}><ConsoleError error={action.error} />{children}</main>
       </div>
     </div>

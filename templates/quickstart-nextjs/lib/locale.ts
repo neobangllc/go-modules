@@ -1,3 +1,5 @@
+import { appEnv } from "./env";
+
 /** Interface languages: every label, button and code-owned page exists in these. */
 export type Locale = "en" | "zh";
 
@@ -46,8 +48,10 @@ export function stripLocalePrefix(path: string): string {
   return suffix.startsWith("/") ? suffix : `/${suffix}`;
 }
 
-/** Only public content has translated routes; private workspaces keep their URLs. */
-export function isPublicPath(path: string): boolean {
+/** Only public content has translated routes; private workspaces keep their URLs.
+ * An admin-only deployment has no public pages: its root is the console. */
+export function isPublicPath(path: string, adminOnly = appEnv.adminOnly): boolean {
+  if (adminOnly) return false;
   if (!path.startsWith("/") || path.startsWith("//") || path.includes("\\")) return false;
   const pathname = stripLocalePrefix(path).split(/[?#]/, 1)[0];
   return pathname === "/" || publicRoots.has(pathname.split("/")[1]);

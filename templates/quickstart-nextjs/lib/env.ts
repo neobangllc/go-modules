@@ -40,6 +40,10 @@ export const appEnv = {
   // Presentation only. Actual test/live payments are controlled by backend Stripe credentials.
   demoMode: parseBoolean(process.env.NEXT_PUBLIC_DEMO_MODE, true),
   appUrl: normalizeOrigin(process.env.NEXT_PUBLIC_APP_URL, "http://localhost:3000"),
+  // Serve only the administrator console, at the site root, for an admin deployed on its own domain.
+  adminOnly: parseBoolean(process.env.NEXT_PUBLIC_ADMIN_ONLY, false),
+  // The customer website that an admin-only deployment links back to; blank hides those links.
+  websiteUrl: normalizeOrigin(process.env.NEXT_PUBLIC_WEBSITE_URL, ""),
   apiBaseUrl: normalizeOrigin(process.env.NEXT_PUBLIC_API_BASE_URL, "http://localhost:8080/api/v1"),
   authEmailConfigured: process.env.NEXT_PUBLIC_AUTH_EMAIL_ENABLED !== undefined,
   authEmailEnabled: parseBoolean(process.env.NEXT_PUBLIC_AUTH_EMAIL_ENABLED, true),
