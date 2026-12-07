@@ -45,6 +45,11 @@ test("localization leaves private, external, asset and in-page links alone", () 
   assert.equal(isPublicPath("/zh/notes"), false);
 });
 
+test("an admin-only deployment has no public pages, so its root keeps the saved interface language", () => {
+  for (const path of ["/", "/zh", "/pricing", "/zh/features/authentication"]) assert.equal(isPublicPath(path, true), false);
+  assert.equal(isPublicPath("/", false), true);
+});
+
 test("public URLs determine the initial language while private pages retain a saved preference", () => {
   assert.equal(resolvePageLocale("/pricing", "zh"), "en");
   assert.equal(resolvePageLocale("/zh/pricing", "en"), "zh");

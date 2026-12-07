@@ -1,3 +1,5 @@
+import { appEnv } from "./env";
+
 export const adminSections = ["overview", "users", "articles", "orders", "subscriptions", "referrals", "credits", "settings", "integrations", "audit"] as const;
 export type AdminSection = typeof adminSections[number];
 type Copy = { en: string; zh: string };
@@ -38,12 +40,27 @@ export const adminSectionIcons = {
   credits: "credits", settings: "settings", integrations: "integrations", audit: "audit"
 } as const;
 
-export function adminSectionHref(section: AdminSection): string {
-  return section === "overview" ? "/admin" : `/admin/${section}`;
+/** A console URL. `path` is relative to the console ("", "/users?view=payments", "/articles/12"):
+ * under /admin on the full site, at the root of an admin-only deployment (NEXT_PUBLIC_ADMIN_ONLY). */
+export function adminHref(path = "", adminOnly = appEnv.adminOnly): string {
+  return `${adminOnly ? "" : "/admin"}${path}` || "/";
 }
 
-export function activeAdminSection(pathname: string): AdminSection | null {
-  const path = pathname.split(/[?#]/, 1)[0].replace(/\/$/, "");
-  if(/^\/admin\/articles\/[^/]+$/.test(path))return "articles";
-  return adminSections.find((section) => adminSectionHref(section) === path) ?? null;
+export function adminSectionHref(section: AdminSection, adminOnly = appEnv.adminOnly): string {
+  return adminHref(section === "overview" ? "" : `/${section}`, adminOnly);
+}
+
+export function activeAdminSection(pathname: string, adminOnly = appEnv.adminOnly): AdminSection | null {
+  let path = pathname.split(/[?#]/, 1)[0].replace(/\/$/, "") || "/";
+  // An admin-only deployment redirects /admin/* to the root; accept both while that happens.
+  if (adminOnly) path = path.replace(/^\/admin(?=\/|$)/, "") || "/";
+  if (new RegExp(`^${adminOnly ? "" : "/admin"}/articles/[^/]+$`).test(path)) return "articles";
+  return adminSections.find((section) => adminSectionHref(section, adminOnly) === path) ?? null;
+}
+
+/** A link from the console to the customer website. An admin-only deployment points at
+ * NEXT_PUBLIC_WEBSITE_URL and returns null without it, so the link is hidden. */
+export function websiteHref(path: string, adminOnly = appEnv.adminOnly, websiteUrl = appEnv.websiteUrl): string | null {
+  if (!adminOnly) return path;
+  return websiteUrl ? `${websiteUrl}${path === "/" ? "" : path}` : null;
 }

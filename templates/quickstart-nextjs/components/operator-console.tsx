@@ -12,7 +12,7 @@ import { formatBillingAmount } from "@/lib/billing-money";
 import { formatDate } from "@/lib/format";
 import { getBusinessSettings, getOperatorOverview, grantCredits, listCreditTransactions, listOperator, refundCredits, retryReferralReward, saveBusinessSettings, type BusinessSettings, type PageResult, type OperatorOverview as OverviewData, type OperatorReportFilters } from "@/lib/operations-api";
 import { SITE_SETTINGS_EVENT } from "@/lib/site-settings";
-import { adminSections, adminSectionNames } from "@/lib/admin-navigation";
+import { adminHref, adminSections, adminSectionNames } from "@/lib/admin-navigation";
 import { ContentAdminList } from "./content-admin";
 import { WebsiteConsole } from "./website-console";
 import { OperatorListFilters } from "./operator-list-filters";
@@ -146,7 +146,7 @@ function OperatorConsoleInner({ section }: { section: Exclude<OperatorSection, "
   return <>
     <AdminPageHeader section={(["users","orders","referrals"].includes(section)?"users":section)} onRefresh={() => void resource.refresh()} busy={resource.loading} disabled={!token || action.busy} actions={section === "credits" ? <><button type="button" className="button" disabled={action.busy} onClick={() => { setCreditAction("refund"); setReason(""); }}>{t({ en: "Return credits", zh: "退回积分" })}</button><button type="button" className="button primary" disabled={action.busy} onClick={() => { setCreditAction("grant"); setReason(""); }}>{t({ en: "Grant credits", zh: "发放积分" })}</button></> : undefined} />
     <ConsoleGate session={session} ready={ready} admin>
-      {["users","orders","referrals"].includes(section)?<nav className={adminStyles.tabs} aria-label={t({en:"Customer operations",zh:"用户管理视图"})}>{[["users","/admin/users",{en:"Users",zh:"用户列表"}],["orders","/admin/users?view=payments",{en:"Payments",zh:"支付记录"}],["referrals","/admin/users?view=invitations",{en:"Invitations",zh:"邀请记录"}]].map(([value,href,label])=><Link key={value as string} href={href as string} aria-current={section===value?"page":undefined}>{t(label as {en:string;zh:string})}</Link>)}</nav>:null}
+      {["users","orders","referrals"].includes(section)?<nav className={adminStyles.tabs} aria-label={t({en:"Customer operations",zh:"用户管理视图"})}>{[["users",adminHref("/users"),{en:"Users",zh:"用户列表"}],["orders",adminHref("/users?view=payments"),{en:"Payments",zh:"支付记录"}],["referrals",adminHref("/users?view=invitations"),{en:"Invitations",zh:"邀请记录"}]].map(([value,href,label])=><Link key={value as string} href={href as string} aria-current={section===value?"page":undefined}>{t(label as {en:string;zh:string})}</Link>)}</nav>:null}
       <div className={styles.stack}>
         <ConsoleError error={resource.error} retry={() => void resource.refresh()} />
         {!dialogOpen ? <ConsoleError error={action.error} /> : null}

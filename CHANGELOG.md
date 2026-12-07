@@ -3,6 +3,17 @@
 Repository-level releases of the root module. Per-package details live in each
 package's `CHANGELOG.md`; versioning rules are in [VERSIONING.md](VERSIONING.md).
 
+## [Unreleased]
+
+### Added
+
+- `templates/quickstart-nextjs`: `NEXT_PUBLIC_ADMIN_ONLY=true` deploys only the
+  admin console, at the root of its own domain (`/users` instead of
+  `/admin/users`; old `/admin/*` links redirect). Public and customer pages are
+  not served and every response is `noindex`. `NEXT_PUBLIC_WEBSITE_URL` points
+  the console's website links at the product site. Off by default; existing
+  deployments are unchanged.
+
 ## [v0.3.1] — 2026-11-30
 
 Patch release: one billing fix and dependency updates. No public API, database
