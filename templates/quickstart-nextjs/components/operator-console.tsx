@@ -14,6 +14,7 @@ import { getBusinessSettings, getOperatorOverview, grantCredits, listCreditTrans
 import { SITE_SETTINGS_EVENT } from "@/lib/site-settings";
 import { adminHref, adminSections, adminSectionNames } from "@/lib/admin-navigation";
 import { ContentAdminList } from "./content-admin";
+import { CostsConsole } from "./costs-console";
 import { WebsiteConsole } from "./website-console";
 import { OperatorListFilters } from "./operator-list-filters";
 import { AdminPageHeader } from "./admin-page-header";
@@ -40,7 +41,7 @@ const columns: Partial<Record<OperatorSection, Array<[string, { en: string; zh: 
   audit: [["status", { en: "Outcome", zh: "结果" }], ["actor_id", { en: "Operator", zh: "操作人" }], ["action", { en: "Action", zh: "操作" }], ["target_id", { en: "Target", zh: "对象" }], ["reason", { en: "Reason", zh: "原因" }], ["created_at", { en: "Recorded", zh: "时间" }]]
 };
 
-function OperatorConsoleInner({ section }: { section: Exclude<OperatorSection, "integrations" | "articles"> }) {
+function OperatorConsoleInner({ section }: { section: Exclude<OperatorSection, "integrations" | "articles" | "costs"> }) {
   const { t, locale } = useI18n();
   const params = useSearchParams();
   const { session, ready } = useConsoleSession();
@@ -188,6 +189,7 @@ function CustomerManagement(){const params=useSearchParams();const view=params.g
 export function OperatorConsole({ section }: { section: OperatorSection }) {
  if(section==="users")return <Suspense fallback={<CustomerPageLoading/>}><CustomerManagement/></Suspense>;
  if(section==="articles")return <ContentAdminList/>;
+ if(section==="costs")return <Suspense fallback={<CustomerPageLoading/>}><CostsConsole/></Suspense>;
  if(section==="integrations"||section==="settings")return <WebsiteConsole/>;
  return <Suspense fallback={<CustomerPageLoading/>}><OperatorConsoleInner key={section} section={section}/></Suspense>;
 }

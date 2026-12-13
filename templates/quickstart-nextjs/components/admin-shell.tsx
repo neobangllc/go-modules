@@ -4,7 +4,7 @@ import { usePathname } from "next/navigation";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { LocalizedLink as Link } from "./localized-link";
 import { ApiError, logout } from "@/lib/api";
-import { activeAdminSection, adminHref, adminPrimarySection, adminNavigationGroups, adminSectionHref, adminSectionIcons, adminSectionNames, websiteHref } from "@/lib/admin-navigation";
+import { activeAdminSection, adminHref, adminNavigationGroupsFor, adminPrimarySection, adminSectionHref, adminSectionIcons, adminSectionNames, websiteHref } from "@/lib/admin-navigation";
 import { getOperatorAuthorization } from "@/lib/operations-api";
 import { useSitePresentation } from "./site-presentation";
 import { appEnv } from "@/lib/env";
@@ -95,9 +95,10 @@ export function AdminShell({ children }: { children: ReactNode }) {
     </main>
   </div>;
 
+  const navigationGroups = adminNavigationGroupsFor();
   function navigation() {
     return <nav className={styles.navigation} aria-label={t({ en: "Administrator navigation", zh: "后台导航" })}>
-      {adminNavigationGroups.map(group => <div className={styles.navGroup} key={group.id}>{adminNavigationGroups.length > 1 ? <h2 className={styles.navLabel}>{t(group.label)}</h2> : null}<ul>
+      {navigationGroups.map(group => <div className={styles.navGroup} key={group.id}>{navigationGroups.length > 1 ? <h2 className={styles.navLabel}>{t(group.label)}</h2> : null}<ul>
         {group.sections.map(section => <li key={section}><Link href={adminSectionHref(section)} aria-current={section === current ? "page" : undefined} onNavigate={() => { if (section === current) setNavOpen(false); }}>
           <InterfaceIcon name={adminSectionIcons[section]} /><NavigationLabel label={t(adminSectionNames[section])} className={styles.navLinkContent} statusClassName={styles.navigationStatus} />
         </Link></li>)}
