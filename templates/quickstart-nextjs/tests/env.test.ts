@@ -14,6 +14,7 @@ const ENV_KEYS = [
   "NEXT_PUBLIC_STRIPE_SUCCESS_PATH",
   "NEXT_PUBLIC_STRIPE_CANCEL_PATH",
   "NEXT_PUBLIC_ADMIN_ONLY",
+  "NEXT_PUBLIC_ADMIN_COSTS_ENABLED",
   "NEXT_PUBLIC_WEBSITE_URL"
 ] as const;
 
@@ -49,6 +50,7 @@ test("env defaults are stable and normalized", () => {
   assert.equal(env.appEnv.stripeSuccessPath, "/billing?checkout=success");
   assert.equal(env.appEnv.stripeCancelPath, "/billing?checkout=cancelled");
   assert.equal(env.appEnv.adminOnly, false);
+  assert.equal(env.appEnv.adminCostsEnabled, false);
   assert.equal(env.appEnv.websiteUrl, "");
   assert.equal(env.apiUrl("auth/send-code"), "http://localhost:8080/api/v1/auth/send-code");
   assert.equal(env.appUrl("login"), "http://localhost:3000/login");
@@ -104,4 +106,10 @@ test("an admin-only deployment is opt-in and links back to a normalized website 
   assert.equal(env.appEnv.adminOnly, true);
   assert.equal(env.appEnv.websiteUrl, "https://www.example.com");
   assert.equal(loadEnvModule({ NEXT_PUBLIC_ADMIN_ONLY: "no" }).appEnv.adminOnly, false);
+});
+
+test("admin costs section is opt-in via NEXT_PUBLIC_ADMIN_COSTS_ENABLED", () => {
+  assert.equal(loadEnvModule({}).appEnv.adminCostsEnabled, false);
+  assert.equal(loadEnvModule({ NEXT_PUBLIC_ADMIN_COSTS_ENABLED: "true" }).appEnv.adminCostsEnabled, true);
+  assert.equal(loadEnvModule({ NEXT_PUBLIC_ADMIN_COSTS_ENABLED: "false" }).appEnv.adminCostsEnabled, false);
 });

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { activeAdminSection, adminHref, adminSectionHref, adminSections, websiteHref } from "../lib/admin-navigation";
+import { activeAdminSection, adminHref, adminNavigationGroupsFor, adminPrimarySection, adminSectionHref, adminSections, websiteHref } from "../lib/admin-navigation";
 import { isWorkspacePath, workspaceNavItems } from "../lib/workspace";
 
 test("administrator sections belong to a separate route space from the customer workspace", () => {
@@ -59,4 +59,17 @@ test("links from the console to the customer website follow the deployment", () 
   assert.equal(websiteHref("/", true, "https://www.example.com"), "https://www.example.com");
   assert.equal(websiteHref("/docs/admin", true, "https://www.example.com"), "https://www.example.com/docs/admin");
   assert.equal(websiteHref("/account", true, ""), null);
+});
+
+test("costs navigation entry appears only when NEXT_PUBLIC_ADMIN_COSTS_ENABLED is enabled", () => {
+  const disabledSections = adminNavigationGroupsFor(false).flatMap((group) => group.sections);
+  const enabledSections = adminNavigationGroupsFor(true).flatMap((group) => group.sections);
+  assert.deepEqual(disabledSections, ["overview", "users", "articles", "settings", "audit"]);
+  assert.deepEqual(enabledSections, ["overview", "users", "articles", "costs", "settings", "audit"]);
+  assert.equal(adminPrimarySection("costs", false), "overview");
+  assert.equal(adminPrimarySection("costs", true), "costs");
+  assert.equal(adminSectionHref("costs", false), "/admin/costs");
+  assert.equal(adminSectionHref("costs", true), "/costs");
+  assert.equal(activeAdminSection("/admin/costs", false), "costs");
+  assert.equal(activeAdminSection("/costs", true), "costs");
 });

@@ -42,6 +42,8 @@ export const appEnv = {
   appUrl: normalizeOrigin(process.env.NEXT_PUBLIC_APP_URL, "http://localhost:3000"),
   // Serve only the administrator console, at the site root, for an admin deployed on its own domain.
   adminOnly: parseBoolean(process.env.NEXT_PUBLIC_ADMIN_ONLY, false),
+  // Optional: enable the native Costs & model pricing admin section; off by default.
+  adminCostsEnabled: parseBoolean(process.env.NEXT_PUBLIC_ADMIN_COSTS_ENABLED, false),
   // The customer website that an admin-only deployment links back to; blank hides those links.
   websiteUrl: normalizeOrigin(process.env.NEXT_PUBLIC_WEBSITE_URL, ""),
   apiBaseUrl: normalizeOrigin(process.env.NEXT_PUBLIC_API_BASE_URL, "http://localhost:8080/api/v1"),

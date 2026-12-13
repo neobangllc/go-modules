@@ -13,6 +13,13 @@ package's `CHANGELOG.md`; versioning rules are in [VERSIONING.md](VERSIONING.md)
   not served and every response is `noindex`. `NEXT_PUBLIC_WEBSITE_URL` points
   the console's website links at the product site. Off by default; existing
   deployments are unchanged.
+- `templates/quickstart-nextjs`: `NEXT_PUBLIC_ADMIN_COSTS_ENABLED=true` enables
+  a native `Costs` (`/costs` in admin-only mode, `/admin/costs` on full sites)
+  administrator section wired to `/api/v1/admin/costs/*`, including KPI summary
+  cards, account/conversation/report/monitor breakdowns with run & external data
+  call inspection, and an interactive model pricing editor with historical cost
+  recalculation. Off by default; existing deployments keep the original 5-item
+  admin sidebar and return 404 for `/costs`.
 
 ## [v0.3.1] — 2026-11-30
 
