@@ -13,6 +13,14 @@ package's `CHANGELOG.md`; versioning rules are in [VERSIONING.md](VERSIONING.md)
   not served and every response is `noindex`. `NEXT_PUBLIC_WEBSITE_URL` points
   the console's website links at the product site. Off by default; existing
   deployments are unchanged.
+- `templates/quickstart-nextjs`: `NEXT_PUBLIC_ADMIN_EXTRA_LINKS` optionally
+  adds external product links in a separate sidebar group in the admin console
+  (desktop sidebar and mobile drawer). Accepts a JSON array of
+  `{label_en, label_zh, href, icon?}` entries; `href` only allows `https://`,
+  local `http://localhost` / `http://127.0.0.1`, or `/...` paths resolved
+  against `NEXT_PUBLIC_WEBSITE_URL`, and `icon` is restricted to built-in
+  `InterfaceIcon` names (default `arrow`). Empty by default; existing
+  deployments are unchanged.
 
 ## [v0.3.1] — 2026-11-30
 

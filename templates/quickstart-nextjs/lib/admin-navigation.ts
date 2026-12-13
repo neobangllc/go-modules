@@ -1,4 +1,6 @@
-import { appEnv } from "./env";
+import { appEnv, type AdminExtraLink } from "./env";
+
+export type { AdminExtraLink, AdminExtraLinkIcon } from "./env";
 
 export const adminSections = ["overview", "users", "articles", "orders", "subscriptions", "referrals", "credits", "settings", "integrations", "audit"] as const;
 export type AdminSection = typeof adminSections[number];
@@ -33,6 +35,10 @@ export const adminSectionDescriptions: Record<AdminSection, Copy> = {
 export const adminNavigationGroups: ReadonlyArray<{ id: string; label: Copy; sections: readonly AdminSection[] }> = [
  {id:"management",label:{en:"Administration",zh:"网站管理"},sections:["overview","users","articles","settings","audit"]}
 ];
+export const adminExtraNavigationGroupLabel: Copy = { en: "Product", zh: "产品功能" };
+export function adminExtraLinks(links: readonly AdminExtraLink[] = appEnv.adminExtraLinks): readonly AdminExtraLink[] {
+  return links;
+}
 export const adminPrimarySection = (section: AdminSection | null): AdminSection | null => section && ["orders","subscriptions","referrals","credits"].includes(section) ? "users" : section === "integrations" ? "settings" : section;
 
 export const adminSectionIcons = {

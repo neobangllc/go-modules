@@ -26,8 +26,12 @@ Stripe 订阅与积分计费、邀请推荐和 Resend 邮件能力；前端包�
   站点地图为空，`llms.txt` 返回 404。
 - `NEXT_PUBLIC_WEBSITE_URL` 填产品官网地址，后台里的「访问网站」「前往账户中心」「后台使用指南」
   指向那里；不填则不显示这些链接。
+- `NEXT_PUBLIC_ADMIN_EXTRA_LINKS` 可选，传入 JSON 数组在侧边栏「网站管理」下方追加「产品功能」外链分组，
+  每项格式为 `{"label_en":"Model Costs","label_zh":"成本明细","href":"/admin/costs","icon":"billing"}`；
+  `href` 仅允许 `https://`（本地开发允许 `http://localhost` / `http://127.0.0.1`）或以 `/` 开头并基于
+  `NEXT_PUBLIC_WEBSITE_URL` 拼接的路径（未配置 `NEXT_PUBLIC_WEBSITE_URL` 时自动跳过），`icon` 仅允许内置图标名（默认 `arrow`）。
 - `NEXT_PUBLIC_APP_URL` 填后台自己的地址；后端的 `APP_HTTP_ALLOWED_ORIGINS` 要包含它。
-- 这两个变量在构建时生效，修改后需要重新构建。
+- 这些变量均在构建时生效，修改后需要重新构建。
 
 后台使用独立的**管理员邮箱 + 密码**登录。仅在后端环境中设置
 `APP_AUTH_ADMIN_EMAIL` 与 `APP_AUTH_ADMIN_PASSWORD` 后重启，密码长度为 12–72 字节；
@@ -145,6 +149,8 @@ NEXT_PUBLIC_STRIPE_CANCEL_PATH=/billing?checkout=cancelled
 # 可选：后台单独部署到自己的域名（见「后台单独部署到自己的域名」）
 # NEXT_PUBLIC_ADMIN_ONLY=true
 # NEXT_PUBLIC_WEBSITE_URL=https://www.example.com
+# 可选：在后台侧边栏追加产品外链分组（JSON 数组）
+# NEXT_PUBLIC_ADMIN_EXTRA_LINKS='[{"label_en":"Model Costs","label_zh":"成本明细","href":"/admin/costs","icon":"billing"}]'
 ```
 
 后端 OAuth 配置示例：

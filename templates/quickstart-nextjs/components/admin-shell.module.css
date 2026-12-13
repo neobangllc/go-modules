@@ -21,6 +21,7 @@
 .navGroup a[aria-current="page"] { background: var(--surface-subtle); color: var(--text); font-weight: 650; }
 .navLinkContent { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex: 1; min-width: 0; }
 .navLinkContent > span:first-child { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.externalLinkMark { color: var(--muted); flex-shrink: 0; font-size: 12px; }
 .navigationStatus { display: inline-flex; color: var(--focus); flex-shrink: 0; }
 .navigationStatus svg { width: 14px; height: 14px; animation: spin .8s linear infinite; }
 .supportLink { display: flex; justify-content: space-between; align-items: center; min-height: 44px; margin-top: 28px; padding: 12px; border-top: 1px solid var(--line); font-size: 12px; color: var(--muted); }

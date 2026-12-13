@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { activeAdminSection, adminHref, adminSectionHref, adminSections, websiteHref } from "../lib/admin-navigation";
+import { activeAdminSection, adminExtraLinks, adminExtraNavigationGroupLabel, adminHref, adminSectionHref, adminSections, websiteHref } from "../lib/admin-navigation";
+import { parseAdminExtraLinks } from "../lib/env";
 import { isWorkspacePath, workspaceNavItems } from "../lib/workspace";
 
 test("administrator sections belong to a separate route space from the customer workspace", () => {
@@ -59,4 +60,17 @@ test("links from the console to the customer website follow the deployment", () 
   assert.equal(websiteHref("/", true, "https://www.example.com"), "https://www.example.com");
   assert.equal(websiteHref("/docs/admin", true, "https://www.example.com"), "https://www.example.com/docs/admin");
   assert.equal(websiteHref("/account", true, ""), null);
+});
+
+test("admin extra sidebar links are opt-in and keep a bilingual group label", () => {
+  assert.ok(adminExtraNavigationGroupLabel.en && adminExtraNavigationGroupLabel.zh);
+  assert.deepEqual(adminExtraLinks(), []);
+  const configured = parseAdminExtraLinks(
+    JSON.stringify([{ label_en: "Model Costs", label_zh: "成本明细", href: "/admin/costs", icon: "billing" }]),
+    "https://nichepop.app"
+  );
+  assert.deepEqual(adminExtraLinks(configured), [
+    { label: { en: "Model Costs", zh: "成本明细" }, href: "https://nichepop.app/admin/costs", icon: "billing" }
+  ]);
+  assert.equal(activeAdminSection("/admin/costs", true), null);
 });
