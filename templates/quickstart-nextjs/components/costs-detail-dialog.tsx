@@ -5,8 +5,8 @@ import { useI18n } from "@/lib/i18n";
 import { formatDate } from "@/lib/format";
 import {
   formatCostUSD,
-  formatTokens,
   formatTokensCompact,
+  formatTokensTooltip,
   getConversationCostDetail,
   getRunCostDetail,
   listCostRuns,
@@ -173,7 +173,7 @@ export function CostsDetailDialog({ target, token, onClose }: { target: CostDeta
         </div>
         <div>
           <dt>{t({ en: "Tokens (in / cached / out)", zh: "Token（输入 / 缓存 / 输出）" })}</dt>
-          <dd title={`${formatTokens(summary.input_tokens)} / ${formatTokens(summary.cached_input_tokens)} / ${formatTokens(summary.output_tokens)}`}>
+          <dd title={t(formatTokensTooltip(summary))}>
             {formatTokensCompact(summary.input_tokens)} / {formatTokensCompact(summary.cached_input_tokens)} / {formatTokensCompact(summary.output_tokens)}
           </dd>
         </div>
@@ -204,7 +204,7 @@ export function CostsDetailDialog({ target, token, onClose }: { target: CostDeta
               <strong className={styles.numCell}>{formatCostUSD(run.total_usd)}</strong>
             </div>
             <div className={styles.runMeta}>
-              <span title={`${formatTokens(run.input_tokens)} / ${formatTokens(run.cached_input_tokens)} / ${formatTokens(run.output_tokens)}`}>
+              <span title={t(formatTokensTooltip(run))}>
                 {t({ en: "Tokens", zh: "Token" })}: {formatTokensCompact(run.input_tokens)} / {formatTokensCompact(run.cached_input_tokens)} / {formatTokensCompact(run.output_tokens)}
               </span>
               <span>{t({ en: "Model", zh: "模型" })}: {formatCostUSD(run.model_usd)}</span>
