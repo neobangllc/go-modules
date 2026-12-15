@@ -120,12 +120,12 @@ func run(parent context.Context, envFile string) (resultErr error) {
 		return fmt.Errorf("initial snapshot invalid")
 	}
 	fmt.Println("PASS initial subscription and period")
-	_, err = provider.PreviewSubscriptionChange(ctx, customerID, subID, domain.SubscriptionPreviewInput{Plan: domain.PlanPremium, Interval: domain.IntervalMonthly, Mode: domain.ChangeModeImmediateProrated})
+	_, err = provider.PreviewSubscriptionChange(ctx, customerID, subID, domain.SubscriptionPreviewInput{Plan: domain.PlanPremium, Interval: domain.IntervalMonthly, Mode: domain.ChangeModeImmediateResetCycle})
 	if err != nil {
 		return fmt.Errorf("preview upgrade: %w", err)
 	}
 	fmt.Println("PASS upgrade preview")
-	snap, err = provider.ChangeSubscription(ctx, subID, domain.SubscriptionChangeInput{Plan: domain.PlanPremium, Interval: domain.IntervalMonthly, Mode: domain.ChangeModeImmediateProrated})
+	snap, err = provider.ChangeSubscription(ctx, subID, domain.SubscriptionChangeInput{Plan: domain.PlanPremium, Interval: domain.IntervalMonthly, Mode: domain.ChangeModeImmediateResetCycle})
 	if err != nil {
 		return fmt.Errorf("upgrade: %w", err)
 	}
@@ -222,7 +222,7 @@ func run(parent context.Context, envFile string) (resultErr error) {
 	if _, err := call(ctx, "POST", "/customers/"+customerID, url.Values{"invoice_settings[default_payment_method]": {declined["id"].(string)}}); err != nil {
 		return err
 	}
-	snap, err = provider.ChangeSubscription(ctx, subID, domain.SubscriptionChangeInput{Plan: domain.PlanPro, Interval: domain.IntervalMonthly, Mode: domain.ChangeModeImmediateProrated})
+	snap, err = provider.ChangeSubscription(ctx, subID, domain.SubscriptionChangeInput{Plan: domain.PlanPro, Interval: domain.IntervalMonthly, Mode: domain.ChangeModeImmediateResetCycle})
 	if err != nil {
 		return err
 	}

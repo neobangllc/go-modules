@@ -825,8 +825,15 @@ func (p *Provider) PreviewSubscriptionChange(ctx context.Context, customerID, su
 		return nil, fmt.Errorf("%w: stripe returned an empty invoice preview", domain.ErrInvalidInput)
 	}
 
-	preview.AmountDueNow = float64(upcoming.AmountDue) / 100.0
-	preview.ImmediateCharge = true
+	if preview.Currency == "" && upcoming.Currency != "" {
+		preview.Currency = string(upcoming.Currency)
+	}
+	amountDue := upcoming.AmountDue
+	if amountDue < 0 {
+		amountDue = 0
+	}
+	preview.AmountDueNow = float64(amountDue) / 100.0
+	preview.ImmediateCharge = amountDue > 0
 	if upcoming.Lines != nil {
 		var unusedCredit int64
 		for _, line := range upcoming.Lines.Data {

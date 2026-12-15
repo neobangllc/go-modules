@@ -30,7 +30,7 @@
 
 | 操作 | 当前处理 |
 | --- | --- |
-| 同周期升级，例如 Starter 月付 → Pro 月付 | 立即按比例结算；使用 `pending_if_incomplete`，需要付款时付款成功才应用升级 |
+| 同周期升级，例如 Starter 月付 → Pro 月付、Pro 年付 → Premium 年付 | 立即生效并重置计费周期（`billing_cycle_anchor = now`），旧套餐未用时间自动折抵新账单；使用 `pending_if_incomplete`，需要付款时付款成功才应用升级 |
 | 同周期降级，例如 Premium 年付 → Pro 年付 | 创建或更新 Subscription Schedule，下周期生效 |
 | 同档或升档的月付 → 年付 | 立即切换并重置计费周期；任何降档均下周期生效 |
 | 年付 → 月付 | 下周期切换 |

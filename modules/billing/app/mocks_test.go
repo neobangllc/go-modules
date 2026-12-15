@@ -39,6 +39,10 @@ type mockProvider struct {
 	cancelCalls              int
 	changeCalls              int
 	scheduleCalls            int
+	previewCalls             int
+	lastChangeInput          domain.SubscriptionChangeInput
+	lastScheduleInput        domain.SubscriptionChangeInput
+	lastPreviewInput         domain.SubscriptionPreviewInput
 	reactivateCalls          int
 	checkoutCalls            int
 	checkoutInputs           []domain.CheckoutInput
@@ -118,6 +122,7 @@ func (m *mockProvider) CancelSubscription(ctx context.Context, subID string, mod
 
 func (m *mockProvider) ChangeSubscription(ctx context.Context, subID string, in domain.SubscriptionChangeInput) (*domain.SubscriptionSnapshot, error) {
 	m.changeCalls++
+	m.lastChangeInput = in
 	if m.changeErr != nil {
 		return nil, m.changeErr
 	}
@@ -134,6 +139,7 @@ func (m *mockProvider) ChangeSubscription(ctx context.Context, subID string, in 
 
 func (m *mockProvider) ScheduleSubscriptionChange(ctx context.Context, subID string, in domain.SubscriptionChangeInput) (*domain.SubscriptionSnapshot, error) {
 	m.scheduleCalls++
+	m.lastScheduleInput = in
 	if m.scheduleErr != nil {
 		return nil, m.scheduleErr
 	}
@@ -192,6 +198,8 @@ func (m *mockProvider) CreateBillingPortalSession(ctx context.Context, customerI
 }
 
 func (m *mockProvider) PreviewSubscriptionChange(ctx context.Context, customerID, subscriptionID string, in domain.SubscriptionPreviewInput) (*domain.SubscriptionPreview, error) {
+	m.previewCalls++
+	m.lastPreviewInput = in
 	if m.previewErr != nil {
 		return nil, m.previewErr
 	}

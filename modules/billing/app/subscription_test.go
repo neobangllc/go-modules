@@ -374,29 +374,107 @@ func TestCrossIntervalDowngradePreservesPaidTier(t *testing.T) {
 	}
 }
 
-func TestTierUpgradesTakeEffectImmediatelyAcrossBillingIntervals(t *testing.T) {
-	for _, currentInterval := range []domain.BillingInterval{domain.IntervalMonthly, domain.IntervalYearly} {
-		for _, interval := range []domain.BillingInterval{domain.IntervalMonthly, domain.IntervalYearly} {
-			provider := newMockProvider()
-			provider.subSnapshot = &domain.SubscriptionSnapshot{Plan: domain.PlanPro, Interval: currentInterval, Status: domain.StatusActive}
-			service := NewSubscriptionService(provider, newMockCustomerStore(port.Customer{UserID: "u1", ProviderCustomerID: "cus_x", ProviderSubscriptionID: "sub_x"}), newMockBus())
-			selection := domain.SubscriptionChangeInput{Plan: domain.PlanPremium, Interval: interval}
-			result, err := service.Change(t.Context(), "u1", selection)
-			if err != nil {
-				t.Fatal(err)
-			}
-			want := domain.ChangeModeImmediateProrated
-			if currentInterval != interval {
-				want = domain.ChangeModeImmediateResetCycle
-			}
-			if result.Mode != want || provider.changeCalls != 1 || provider.scheduleCalls != 0 {
-				t.Fatalf("upgrade %s -> %s mode=%s, want %s", currentInterval, interval, result.Mode, want)
-			}
-			preview, err := service.PreviewChange(t.Context(), "u1", domain.SubscriptionPreviewInput(selection))
-			if err != nil || preview.Mode != want {
-				t.Fatalf("preview mode disagrees with confirmation: %+v, %v", preview, err)
+func TestTierUpgradesResetCycleImmediatelyAcrossAllBillingIntervals(t *testing.T) {
+	upgradePairs := []struct {
+		from domain.PlanType
+		to   domain.PlanType
+	}{
+		{domain.PlanStarter, domain.PlanPro},
+		{domain.PlanStarter, domain.PlanPremium},
+		{domain.PlanPro, domain.PlanPremium},
+	}
+	for _, pair := range upgradePairs {
+		for _, currentInterval := range []domain.BillingInterval{domain.IntervalMonthly, domain.IntervalYearly} {
+			for _, targetInterval := range []domain.BillingInterval{domain.IntervalMonthly, domain.IntervalYearly} {
+				name := string(pair.from) + "/" + string(currentInterval) + "_to_" + string(pair.to) + "/" + string(targetInterval)
+				t.Run(name, func(t *testing.T) {
+					provider := newMockProvider()
+					provider.subSnapshot = &domain.SubscriptionSnapshot{
+						ProviderSubscriptionID: "sub_x",
+						Plan:                   pair.from,
+						Interval:               currentInterval,
+						Status:                 domain.StatusActive,
+					}
+					service := NewSubscriptionService(provider, newMockCustomerStore(port.Customer{
+						UserID:                 "u1",
+						ProviderCustomerID:     "cus_x",
+						ProviderSubscriptionID: "sub_x",
+					}), newMockBus())
+					selection := domain.SubscriptionChangeInput{Plan: pair.to, Interval: targetInterval}
+					result, err := service.Change(t.Context(), "u1", selection)
+					if err != nil {
+						t.Fatal(err)
+					}
+					want := domain.ChangeModeImmediateResetCycle
+					if result.Mode != want || provider.changeCalls != 1 || provider.scheduleCalls != 0 || provider.lastChangeInput.Mode != want {
+						t.Fatalf("upgrade %s -> %s: result.Mode=%s providerMode=%s changes=%d schedules=%d, want %s",
+							name, targetInterval, result.Mode, provider.lastChangeInput.Mode, provider.changeCalls, provider.scheduleCalls, want)
+					}
+					preview, err := service.PreviewChange(t.Context(), "u1", domain.SubscriptionPreviewInput(selection))
+					if err != nil || preview.Mode != want || provider.previewCalls != 1 || provider.lastPreviewInput.Mode != want {
+						t.Fatalf("preview disagrees with change: preview=%+v providerMode=%s calls=%d err=%v", preview, provider.lastPreviewInput.Mode, provider.previewCalls, err)
+					}
+				})
 			}
 		}
+	}
+}
+
+func TestDowngradesAndYearlyToMonthlyScheduleAtPeriodEnd(t *testing.T) {
+	cases := []struct {
+		name         string
+		fromPlan     domain.PlanType
+		fromInterval domain.BillingInterval
+		toPlan       domain.PlanType
+		toInterval   domain.BillingInterval
+	}{
+		{"pro_monthly_to_starter_monthly", domain.PlanPro, domain.IntervalMonthly, domain.PlanStarter, domain.IntervalMonthly},
+		{"premium_monthly_to_pro_monthly", domain.PlanPremium, domain.IntervalMonthly, domain.PlanPro, domain.IntervalMonthly},
+		{"premium_monthly_to_starter_monthly", domain.PlanPremium, domain.IntervalMonthly, domain.PlanStarter, domain.IntervalMonthly},
+		{"pro_yearly_to_starter_yearly", domain.PlanPro, domain.IntervalYearly, domain.PlanStarter, domain.IntervalYearly},
+		{"premium_yearly_to_pro_yearly", domain.PlanPremium, domain.IntervalYearly, domain.PlanPro, domain.IntervalYearly},
+		{"premium_monthly_to_starter_yearly", domain.PlanPremium, domain.IntervalMonthly, domain.PlanStarter, domain.IntervalYearly},
+		{"pro_yearly_to_starter_monthly", domain.PlanPro, domain.IntervalYearly, domain.PlanStarter, domain.IntervalMonthly},
+		{"starter_yearly_to_starter_monthly", domain.PlanStarter, domain.IntervalYearly, domain.PlanStarter, domain.IntervalMonthly},
+		{"pro_yearly_to_pro_monthly", domain.PlanPro, domain.IntervalYearly, domain.PlanPro, domain.IntervalMonthly},
+		{"premium_yearly_to_premium_monthly", domain.PlanPremium, domain.IntervalYearly, domain.PlanPremium, domain.IntervalMonthly},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			provider := newMockProvider()
+			provider.subSnapshot = &domain.SubscriptionSnapshot{
+				ProviderSubscriptionID: "sub_x",
+				Plan:                   tc.fromPlan,
+				Interval:               tc.fromInterval,
+				Status:                 domain.StatusActive,
+			}
+			service := NewSubscriptionService(provider, newMockCustomerStore(port.Customer{
+				UserID:                 "u1",
+				ProviderCustomerID:     "cus_x",
+				ProviderSubscriptionID: "sub_x",
+			}), newMockBus())
+
+			preview, err := service.PreviewChange(t.Context(), "u1", domain.SubscriptionPreviewInput{
+				Plan: tc.toPlan, Interval: tc.toInterval,
+			})
+			if err != nil {
+				t.Fatalf("PreviewChange: %v", err)
+			}
+			if preview.Mode != domain.ChangeModePeriodEnd || provider.previewCalls != 1 || provider.lastPreviewInput.Mode != domain.ChangeModePeriodEnd {
+				t.Fatalf("preview mode=%s providerMode=%s calls=%d, want period_end", preview.Mode, provider.lastPreviewInput.Mode, provider.previewCalls)
+			}
+
+			result, err := service.Change(t.Context(), "u1", domain.SubscriptionChangeInput{
+				Plan: tc.toPlan, Interval: tc.toInterval,
+			})
+			if err != nil {
+				t.Fatalf("Change: %v", err)
+			}
+			if result.Mode != domain.ChangeModePeriodEnd || provider.scheduleCalls != 1 || provider.changeCalls != 0 || provider.lastScheduleInput.Mode != domain.ChangeModePeriodEnd {
+				t.Fatalf("change mode=%s providerMode=%s schedules=%d changes=%d, want period_end",
+					result.Mode, provider.lastScheduleInput.Mode, provider.scheduleCalls, provider.changeCalls)
+			}
+		})
 	}
 }
 

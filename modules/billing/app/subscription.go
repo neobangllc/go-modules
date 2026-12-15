@@ -107,10 +107,12 @@ func (s *SubscriptionService) Cancel(ctx context.Context, userID string, mode do
 
 // Change switches the user onto another paid subscription price.
 //
-// Professional default:
-// - immediately apply the new plan
-// - prorate the current cycle
-// - only keep the update if payment succeeds
+// Policy:
+//   - paid upgrades (same-interval or cross-interval) and monthly->yearly switches
+//     apply immediately and reset the billing cycle, crediting unused time and
+//     keeping the update pending if payment is incomplete
+//   - trial changes apply immediately while preserving the original trial end
+//   - downgrades and yearly->monthly switches take effect at period end
 func (s *SubscriptionService) Change(ctx context.Context, userID string, in domain.SubscriptionChangeInput) (*ChangeResult, error) {
 	userID = strings.TrimSpace(userID)
 	if !in.Plan.Valid() || in.Plan == domain.PlanFree {
@@ -300,10 +302,7 @@ func resolveChangeMode(current *domain.SubscriptionSnapshot, in domain.Subscript
 		return domain.ChangeModePeriodEnd
 	}
 	if rankPlan(in.Plan) > rankPlan(current.Plan) {
-		if in.Interval != current.Interval {
-			return domain.ChangeModeImmediateResetCycle
-		}
-		return domain.ChangeModeImmediateProrated
+		return domain.ChangeModeImmediateResetCycle
 	}
 	// Monthly -> yearly should apply the annual commitment immediately.
 	if current.Interval == domain.IntervalMonthly && in.Interval == domain.IntervalYearly {
