@@ -6,9 +6,11 @@ import {
   formatCostUSD,
   formatRatePerMTok,
   formatRecalculateMessage,
+  formatRunsSummary,
   formatSavePricingMessage,
   formatTokens,
   formatTokensCompact,
+  formatTokensTooltip,
   getConversationCostDetail,
   getCostsOverview,
   getModelPricing,
@@ -21,6 +23,7 @@ import {
   normalizeRecalculatedRuns,
   parsePricingFormDraft,
   recalculateCosts,
+  resolveTotalTokens,
   shouldShowUnpricedBanner,
   upsertModelPricing
 } from "../lib/costs-api";
@@ -92,6 +95,69 @@ test("cost USD, token, and per-MTok formatters handle micro-costs and edge value
   assert.equal(formatTokensCompact(850), "850");
   assert.equal(formatTokensCompact(15400), "15.4K");
   assert.equal(formatTokensCompact(2_340_000), "2.34M");
+});
+
+test("resolveTotalTokens does not double-count cached input tokens and prefers backend total_tokens", () => {
+  // Backend input_tokens already includes cached_input_tokens.
+  assert.equal(
+    resolveTotalTokens({ input_tokens: 100_000, cached_input_tokens: 80_000, output_tokens: 20_000 }),
+    120_000
+  );
+  // Explicit total_tokens from backend takes precedence when positive.
+  assert.equal(
+    resolveTotalTokens({ input_tokens: 100_000, cached_input_tokens: 80_000, output_tokens: 20_000, total_tokens: 125_000 }),
+    125_000
+  );
+  // Zero total_tokens falls back to input + output when tokens are non-zero.
+  assert.equal(
+    resolveTotalTokens({ input_tokens: 5_000, cached_input_tokens: 4_000, output_tokens: 1_000, total_tokens: 0 }),
+    6_000
+  );
+  // Handles missing/null/NaN values cleanly.
+  assert.equal(resolveTotalTokens({}), 0);
+  assert.equal(resolveTotalTokens({ input_tokens: 0, cached_input_tokens: 0, output_tokens: 0, total_tokens: 0 }), 0);
+  assert.equal(resolveTotalTokens({ input_tokens: Number.NaN, cached_input_tokens: 500, output_tokens: 200 }), 200);
+});
+
+test("formatTokensTooltip explains input includes cached tokens in English and Chinese", () => {
+  assert.deepEqual(
+    formatTokensTooltip({ input_tokens: 120_000, cached_input_tokens: 80_000, output_tokens: 30_000 }),
+    {
+      en: "Total: 150,000 · Input: 120,000 (incl. 80,000 cached) · Output: 30,000",
+      zh: "总计 150,000 · 输入 120,000（含缓存 80,000）· 输出 30,000"
+    }
+  );
+  assert.deepEqual(
+    formatTokensTooltip({ input_tokens: 120_000, cached_input_tokens: 80_000, output_tokens: 30_000, total_tokens: 155_000 }),
+    {
+      en: "Total: 155,000 · Input: 120,000 (incl. 80,000 cached) · Output: 30,000",
+      zh: "总计 155,000 · 输入 120,000（含缓存 80,000）· 输出 30,000"
+    }
+  );
+});
+
+test("formatRunsSummary clarifies estimated data-source calls with bilingual label and tooltip", () => {
+  assert.deepEqual(formatRunsSummary(0, 0), {
+    label: { en: "0 runs", zh: "共 0 次运行" }
+  });
+  assert.deepEqual(formatRunsSummary(1, 0), {
+    label: { en: "1 run", zh: "共 1 次运行" }
+  });
+  const single = formatRunsSummary(5, 1);
+  assert.deepEqual(single.label, {
+    en: "5 runs · 1 estimated data-source call",
+    zh: "共 5 次运行 · 1 次数据源回退估算"
+  });
+  assert.ok(single.tooltip?.en.includes("1 external data-source call"));
+  assert.ok(single.tooltip?.zh.includes("1 次外部数据源调用"));
+
+  const multi = formatRunsSummary(42, 7);
+  assert.deepEqual(multi.label, {
+    en: "42 runs · 7 estimated data-source calls",
+    zh: "共 42 次运行 · 7 次数据源回退估算"
+  });
+  assert.ok(multi.tooltip?.en.includes("7 external data-source calls"));
+  assert.ok(multi.tooltip?.zh.includes("7 次外部数据源调用"));
 });
 
 test("parsePricingFormDraft validates match and non-negative numeric rates", () => {

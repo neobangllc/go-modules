@@ -6,14 +6,16 @@ import { useI18n } from "@/lib/i18n";
 import { formatDate } from "@/lib/format";
 import {
   formatCostUSD,
-  formatTokens,
+  formatRunsSummary,
   formatTokensCompact,
+  formatTokensTooltip,
   getCostsOverview,
   getModelPricing,
   listAccountCosts,
   listConversationCosts,
   listMonitorCosts,
   listReportCosts,
+  resolveTotalTokens,
   shouldShowUnpricedBanner,
   type AccountCostItem,
   type ConversationCostItem,
@@ -61,10 +63,26 @@ function defaultSortForTab(tab: CostsTab): string {
   return tab === "accounts" ? "total_usd" : "last_at";
 }
 
-function TokenCell({ input, cached, output }: { input: number; cached: number; output: number }) {
-  const total = input + cached + output;
-  const full = `${formatTokens(input)} / ${formatTokens(cached)} / ${formatTokens(output)}`;
-  return <span className={styles.numCell} title={full}>
+function TokenCell({
+  input,
+  cached,
+  output,
+  totalTokens
+}: {
+  input: number;
+  cached: number;
+  output: number;
+  totalTokens?: number;
+}) {
+  const { t } = useI18n();
+  const usage = {
+    input_tokens: input,
+    cached_input_tokens: cached,
+    output_tokens: output,
+    total_tokens: totalTokens
+  };
+  const total = resolveTotalTokens(usage);
+  return <span className={styles.numCell} title={t(formatTokensTooltip(usage))}>
     {formatTokensCompact(total)}
     <span className={styles.numSub}>
       {formatTokensCompact(input)} / {formatTokensCompact(cached)} / {formatTokensCompact(output)}
@@ -224,7 +242,7 @@ export function CostsConsole() {
       key: "tokens",
       heading: t({ en: "Tokens (in/cached/out)", zh: "Token（输入/缓存/输出）" }),
       align: "end",
-      cell: (row) => <TokenCell input={row.input_tokens} cached={row.cached_input_tokens} output={row.output_tokens} />
+      cell: (row) => <TokenCell input={row.input_tokens} cached={row.cached_input_tokens} output={row.output_tokens} totalTokens={row.total_tokens} />
     },
     {
       key: "model_usd",
@@ -304,7 +322,7 @@ export function CostsConsole() {
       key: "tokens",
       heading: t({ en: "Tokens (in/cached/out)", zh: "Token（输入/缓存/输出）" }),
       align: "end",
-      cell: (row) => <TokenCell input={row.input_tokens} cached={row.cached_input_tokens} output={row.output_tokens} />
+      cell: (row) => <TokenCell input={row.input_tokens} cached={row.cached_input_tokens} output={row.output_tokens} totalTokens={row.total_tokens} />
     },
     {
       key: "model_usd",
@@ -389,7 +407,7 @@ export function CostsConsole() {
       key: "tokens",
       heading: t({ en: "Tokens (in/cached/out)", zh: "Token（输入/缓存/输出）" }),
       align: "end",
-      cell: (row) => <TokenCell input={row.input_tokens} cached={row.cached_input_tokens} output={row.output_tokens} />
+      cell: (row) => <TokenCell input={row.input_tokens} cached={row.cached_input_tokens} output={row.output_tokens} totalTokens={row.total_tokens} />
     },
     {
       key: "model_usd",
@@ -464,7 +482,7 @@ export function CostsConsole() {
       key: "tokens",
       heading: t({ en: "Tokens (in/cached/out)", zh: "Token（输入/缓存/输出）" }),
       align: "end",
-      cell: (row) => <TokenCell input={row.input_tokens} cached={row.cached_input_tokens} output={row.output_tokens} />
+      cell: (row) => <TokenCell input={row.input_tokens} cached={row.cached_input_tokens} output={row.output_tokens} totalTokens={row.total_tokens} />
     },
     {
       key: "model_usd",
@@ -521,6 +539,7 @@ export function CostsConsole() {
   }
 
   const totals = overviewResource.data?.totals;
+  const runsSummary = totals ? formatRunsSummary(totals.runs, totals.estimated_calls) : null;
   const activePageResult = tabResource.data && tabResource.data.tab === tab && tabResource.data.tab !== "pricing"
     ? tabResource.data.data
     : null;
@@ -582,43 +601,46 @@ export function CostsConsole() {
           </div>
         ) : null}
 
-        <div className={adminStyles.metrics} aria-label={t({ en: "Cost summary", zh: "成本汇总" })}>
-          <div className={adminStyles.metric}>
-            <span>{t({ en: "Total cost (USD)", zh: "总成本 (USD)" })}</span>
-            <strong>{totals ? formatCostUSD(totals.total_usd) : "—"}</strong>
-            <span className={styles.metricSub}>
-              {totals
-                ? t({
-                  en: `${totals.runs} runs${totals.estimated_calls > 0 ? ` · ${totals.estimated_calls} estimated` : ""}`,
-                  zh: `共 ${totals.runs} 次运行${totals.estimated_calls > 0 ? ` · ${totals.estimated_calls} 次估算` : ""}`
-                })
-                : "\u00A0"}
-            </span>
+        <div className={styles.summarySection}>
+          <div className={adminStyles.metrics} aria-label={t({ en: "Cost summary", zh: "成本汇总" })}>
+            <div className={adminStyles.metric}>
+              <span>{t({ en: "Total cost (USD)", zh: "总成本 (USD)" })}</span>
+              <strong>{totals ? formatCostUSD(totals.total_usd) : "—"}</strong>
+              <span className={styles.metricSub} title={runsSummary?.tooltip ? t(runsSummary.tooltip) : undefined}>
+                {runsSummary ? t(runsSummary.label) : "\u00A0"}
+              </span>
+            </div>
+            <div className={adminStyles.metric}>
+              <span>{t({ en: "Model cost", zh: "模型费" })}</span>
+              <strong>{totals ? formatCostUSD(totals.model_usd) : "—"}</strong>
+              <span className={styles.metricSub} title={totals ? t(formatTokensTooltip(totals)) : undefined}>
+                {totals
+                  ? `${formatTokensCompact(resolveTotalTokens(totals))} tok (${formatTokensCompact(totals.input_tokens)}/${formatTokensCompact(totals.cached_input_tokens)}/${formatTokensCompact(totals.output_tokens)})`
+                  : "\u00A0"}
+              </span>
+            </div>
+            <div className={adminStyles.metric}>
+              <span>DataForSEO</span>
+              <strong>{totals ? formatCostUSD(totals.dataforseo_usd) : "—"}</strong>
+              <span className={styles.metricSub}>{t({ en: "Data source", zh: "数据源费用" })}</span>
+            </div>
+            <div className={adminStyles.metric}>
+              <span>AIsa</span>
+              <strong>{totals ? formatCostUSD(totals.aisa_usd) : "—"}</strong>
+              <span className={styles.metricSub}>{t({ en: "Data source", zh: "数据源费用" })}</span>
+            </div>
+            <div className={adminStyles.metric}>
+              <span>Apify</span>
+              <strong>{totals ? formatCostUSD(totals.apify_usd) : "—"}</strong>
+              <span className={styles.metricSub}>{t({ en: "Data source", zh: "数据源费用" })}</span>
+            </div>
           </div>
-          <div className={adminStyles.metric}>
-            <span>{t({ en: "Model cost", zh: "模型费" })}</span>
-            <strong>{totals ? formatCostUSD(totals.model_usd) : "—"}</strong>
-            <span className={styles.metricSub} title={totals ? `${formatTokens(totals.input_tokens)} / ${formatTokens(totals.cached_input_tokens)} / ${formatTokens(totals.output_tokens)}` : undefined}>
-              {totals
-                ? `${formatTokensCompact(totals.total_tokens)} tok (${formatTokensCompact(totals.input_tokens)}/${formatTokensCompact(totals.cached_input_tokens)}/${formatTokensCompact(totals.output_tokens)})`
-                : "\u00A0"}
-            </span>
-          </div>
-          <div className={adminStyles.metric}>
-            <span>DataForSEO</span>
-            <strong>{totals ? formatCostUSD(totals.dataforseo_usd) : "—"}</strong>
-            <span className={styles.metricSub}>{t({ en: "Data source", zh: "数据源费用" })}</span>
-          </div>
-          <div className={adminStyles.metric}>
-            <span>AIsa</span>
-            <strong>{totals ? formatCostUSD(totals.aisa_usd) : "—"}</strong>
-            <span className={styles.metricSub}>{t({ en: "Data source", zh: "数据源费用" })}</span>
-          </div>
-          <div className={adminStyles.metric}>
-            <span>Apify</span>
-            <strong>{totals ? formatCostUSD(totals.apify_usd) : "—"}</strong>
-            <span className={styles.metricSub}>{t({ en: "Data source", zh: "数据源费用" })}</span>
-          </div>
+          <p className={styles.scopeNote}>
+            {t({
+              en: `Only includes runs recorded in this environment's database within the last ${days} days (excludes usage on shared data-source accounts from other environments). Total tokens = input (incl. cached) + output.`,
+              zh: `仅统计当前环境数据库在所选时间窗口（最近 ${days} 天）内已记录的运行成本，不含其他环境共享数据源账号的消费；总 Token = 输入（含缓存）+ 输出。`
+            })}
+          </p>
         </div>
 
         <nav className={adminStyles.tabs} role="tablist" aria-label={t({ en: "Cost views", zh: "成本视图" })}>

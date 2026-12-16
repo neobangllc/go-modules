@@ -14,6 +14,18 @@
 .banner strong { display: block; font-weight: 650; }
 .banner p { margin: 2px 0 0; color: var(--muted-strong); font-size: 12px; }
 
+.summarySection {
+  display: grid;
+  gap: 10px;
+}
+
+.scopeNote {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
 .metricSub {
   display: block;
   margin-top: 8px;

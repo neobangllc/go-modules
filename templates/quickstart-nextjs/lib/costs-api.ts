@@ -72,6 +72,7 @@ export type AccountCostItem = {
   input_tokens: number;
   cached_input_tokens: number;
   output_tokens: number;
+  total_tokens?: number;
   model_usd: number;
   data_usd: number;
   dataforseo_usd: number;
@@ -96,6 +97,7 @@ export type ConversationCostItem = {
   input_tokens: number;
   cached_input_tokens: number;
   output_tokens: number;
+  total_tokens?: number;
   model_usd: number;
   data_usd: number;
   dataforseo_usd: number;
@@ -132,6 +134,7 @@ export type CostRunRecord = {
   input_tokens: number;
   cached_input_tokens: number;
   output_tokens: number;
+  total_tokens?: number;
   model_usd: number;
   data_usd: number;
   dataforseo_usd: number;
@@ -162,6 +165,7 @@ export type ReportCostItem = {
   input_tokens: number;
   cached_input_tokens: number;
   output_tokens: number;
+  total_tokens?: number;
   model_usd: number;
   data_usd: number;
   dataforseo_usd: number;
@@ -185,6 +189,7 @@ export type MonitorCostItem = {
   input_tokens: number;
   cached_input_tokens: number;
   output_tokens: number;
+  total_tokens?: number;
   model_usd: number;
   data_usd: number;
   dataforseo_usd: number;
@@ -219,6 +224,7 @@ export type ObservedModelItem = {
   input_tokens: number;
   cached_input_tokens: number;
   output_tokens: number;
+  total_tokens?: number;
   matched_rule: string;
   current_input_usd_per_mtok: number | null;
   current_cached_input_usd_per_mtok: number | null;
@@ -449,6 +455,76 @@ export function formatTokensCompact(value?: number | null): string {
     return `${(count / 1_000).toFixed(abs >= 10_000 ? 1 : 2)}K`;
   }
   return String(count);
+}
+
+export type TokenUsage = {
+  input_tokens?: number | null;
+  cached_input_tokens?: number | null;
+  output_tokens?: number | null;
+  total_tokens?: number | null;
+};
+
+function finiteTokenCount(value?: number | null): number {
+  return typeof value === "number" && Number.isFinite(value) ? value : 0;
+}
+
+/**
+ * Resolve total tokens for a run or aggregate row.
+ * Backend `input_tokens` already includes `cached_input_tokens`, so total is
+ * `input_tokens + output_tokens` unless the backend provides an explicit `total_tokens`.
+ */
+export function resolveTotalTokens(usage: TokenUsage): number {
+  const input = finiteTokenCount(usage.input_tokens);
+  const output = finiteTokenCount(usage.output_tokens);
+  if (
+    typeof usage.total_tokens === "number" &&
+    Number.isFinite(usage.total_tokens) &&
+    (usage.total_tokens > 0 || (input === 0 && output === 0))
+  ) {
+    return usage.total_tokens;
+  }
+  return input + output;
+}
+
+export function formatTokensTooltip(usage: TokenUsage): { en: string; zh: string } {
+  const total = formatTokens(resolveTotalTokens(usage));
+  const input = formatTokens(usage.input_tokens);
+  const cached = formatTokens(usage.cached_input_tokens);
+  const output = formatTokens(usage.output_tokens);
+  return {
+    en: `Total: ${total} · Input: ${input} (incl. ${cached} cached) · Output: ${output}`,
+    zh: `总计 ${total} · 输入 ${input}（含缓存 ${cached}）· 输出 ${output}`
+  };
+}
+
+export type RunsSummaryCopy = {
+  label: { en: string; zh: string };
+  tooltip?: { en: string; zh: string };
+};
+
+export function formatRunsSummary(runs: number, estimatedCalls: number): RunsSummaryCopy {
+  const safeRuns = finiteTokenCount(runs);
+  const safeEstimated = finiteTokenCount(estimatedCalls);
+  const runLabelEn = `${safeRuns} ${safeRuns === 1 ? "run" : "runs"}`;
+  if (safeEstimated <= 0) {
+    return {
+      label: {
+        en: runLabelEn,
+        zh: `共 ${safeRuns} 次运行`
+      }
+    };
+  }
+  const estLabelEn = `${safeEstimated} estimated data-source ${safeEstimated === 1 ? "call" : "calls"}`;
+  return {
+    label: {
+      en: `${runLabelEn} · ${estLabelEn}`,
+      zh: `共 ${safeRuns} 次运行 · ${safeEstimated} 次数据源回退估算`
+    },
+    tooltip: {
+      en: `${safeEstimated} external data-source ${safeEstimated === 1 ? "call" : "calls"} fell back to estimated pricing because the provider did not return an exact cost. Model token costs are calculated separately.`,
+      zh: `有 ${safeEstimated} 次外部数据源调用因上游未返回实扣金额而采用回退估算，模型费用仍按 Token 单价独立计算。`
+    }
+  };
 }
 
 export type PricingFormDraft = {
