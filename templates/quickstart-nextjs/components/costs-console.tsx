@@ -16,6 +16,7 @@ import {
   listMonitorCosts,
   listReportCosts,
   resolveTotalTokens,
+  shouldShowUnpricedBanner,
   type AccountCostItem,
   type ConversationCostItem,
   type CostsOverview,
@@ -588,7 +589,7 @@ export function CostsConsole() {
           </div>
         ) : null}
 
-        {totals && totals.unpriced_runs > 0 ? (
+        {shouldShowUnpricedBanner(tab, totals) && totals ? (
           <div className={styles.banner} role="status">
             <div>
               <strong>{t({ en: `${totals.unpriced_runs} runs do not have model pricing configured`, zh: `当前有 ${totals.unpriced_runs} 条运行记录尚未配置模型单价` })}</strong>

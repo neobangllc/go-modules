@@ -220,7 +220,17 @@
 
 .pricingGrid {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 20px;
+}
+.pricingGrid > *,
+.pricingGrid > :global(.panel) {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+.pricingPanel {
+  grid-column: 1 / -1;
+  min-width: 0;
 }
 .pricingToolbar {
   display: flex;
@@ -259,6 +269,13 @@
 }
 .sectionHeading h2 { margin: 0; font-size: 15px; font-weight: 650; }
 .sectionHeading p { margin: 4px 0 0; font-size: 12px; color: var(--muted); }
+.sectionFeedback {
+  display: grid;
+  gap: 10px;
+  padding: 14px 20px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+}
 
 @media (max-width: 900px) {
   .detailFacts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
