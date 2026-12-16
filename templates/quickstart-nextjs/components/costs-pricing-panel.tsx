@@ -6,8 +6,8 @@ import { formatDate } from "@/lib/format";
 import {
   deleteModelPricing,
   formatRatePerMTok,
-  formatTokens,
   formatTokensCompact,
+  formatTokensTooltip,
   parsePricingFormDraft,
   recalculateCosts,
   upsertModelPricing,
@@ -154,7 +154,7 @@ export function CostsPricingPanel({
       key: "tokens",
       heading: t({ en: "Tokens (in / cached / out)", zh: "累计 Token（输入/缓存/输出）" }),
       align: "end",
-      cell: (row) => <span className={styles.numCell} title={`${formatTokens(row.input_tokens)} / ${formatTokens(row.cached_input_tokens)} / ${formatTokens(row.output_tokens)}`}>
+      cell: (row) => <span className={styles.numCell} title={t(formatTokensTooltip(row))}>
         {formatTokensCompact(row.input_tokens)} / {formatTokensCompact(row.cached_input_tokens)} / {formatTokensCompact(row.output_tokens)}
       </span>
     },
