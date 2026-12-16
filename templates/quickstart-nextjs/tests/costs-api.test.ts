@@ -5,6 +5,8 @@ import {
   deleteModelPricing,
   formatCostUSD,
   formatRatePerMTok,
+  formatRecalculateMessage,
+  formatSavePricingMessage,
   formatTokens,
   formatTokensCompact,
   getConversationCostDetail,
@@ -16,8 +18,10 @@ import {
   listCostRuns,
   listMonitorCosts,
   listReportCosts,
+  normalizeRecalculatedRuns,
   parsePricingFormDraft,
   recalculateCosts,
+  shouldShowUnpricedBanner,
   upsertModelPricing
 } from "../lib/costs-api";
 
@@ -179,4 +183,51 @@ test("costs API wrappers call documented admin endpoints with bearer auth", asyn
     assert.match(requests[11].url, /\/admin\/costs\/recalculate$/);
     assert.deepEqual(requests[11].body, { only_unpriced: true, model_name: "deepseekv4flash" });
   });
+});
+
+test("shouldShowUnpricedBanner hides the top banner on the pricing tab and when no runs are unpriced", () => {
+  assert.equal(shouldShowUnpricedBanner("accounts", { unpriced_runs: 3 }), true);
+  assert.equal(shouldShowUnpricedBanner("conversations", { unpriced_runs: 1 }), true);
+  assert.equal(shouldShowUnpricedBanner("reports", { unpriced_runs: 2 }), true);
+  assert.equal(shouldShowUnpricedBanner("monitors", { unpriced_runs: 5 }), true);
+  assert.equal(shouldShowUnpricedBanner("pricing", { unpriced_runs: 3 }), false);
+  assert.equal(shouldShowUnpricedBanner("accounts", { unpriced_runs: 0 }), false);
+  assert.equal(shouldShowUnpricedBanner("accounts", null), false);
+  assert.equal(shouldShowUnpricedBanner("accounts", undefined), false);
+});
+
+test("normalizeRecalculatedRuns and recalculate/save messages handle 0, undefined, and positive counts cleanly", () => {
+  assert.equal(normalizeRecalculatedRuns(undefined), 0);
+  assert.equal(normalizeRecalculatedRuns(null), 0);
+  assert.equal(normalizeRecalculatedRuns(Number.NaN), 0);
+  assert.equal(normalizeRecalculatedRuns(-3), 0);
+  assert.equal(normalizeRecalculatedRuns(0), 0);
+  assert.equal(normalizeRecalculatedRuns(4), 4);
+
+  const zeroBulk = formatRecalculateMessage(0);
+  assert.match(zeroBulk.en, /0 runs updated/);
+  assert.match(zeroBulk.en, /pricing rule/i);
+  assert.match(zeroBulk.zh, /共更新 0 条记录/);
+  assert.match(zeroBulk.zh, /配置单价规则/);
+
+  const undefinedBulk = formatRecalculateMessage(undefined);
+  assert.deepEqual(undefinedBulk, zeroBulk);
+  assert.doesNotMatch(undefinedBulk.en, /undefined/);
+  assert.doesNotMatch(undefinedBulk.zh, /undefined/);
+
+  const zeroModel = formatRecalculateMessage(0, { modelName: "deepseek-v4" });
+  assert.match(zeroModel.en, /0 runs updated for "deepseek-v4"/);
+  assert.match(zeroModel.zh, /模型「deepseek-v4」共更新 0 条记录/);
+
+  const oneRun = formatRecalculateMessage(1);
+  assert.equal(oneRun.en, "Recalculated 1 run.");
+  assert.equal(oneRun.zh, "已完成重算，共更新 1 条运行记录。");
+
+  const multiModel = formatRecalculateMessage(7, { modelName: "gpt-4o" });
+  assert.equal(multiModel.en, 'Recalculated 7 runs for "gpt-4o".');
+  assert.equal(multiModel.zh, "已完成「gpt-4o」重算，共更新 7 条运行记录。");
+
+  const saveUndefined = formatSavePricingMessage("deepseek-v4", undefined);
+  assert.equal(saveUndefined.en, 'Saved pricing for "deepseek-v4" (recalculated 0 runs).');
+  assert.equal(saveUndefined.zh, "已保存「deepseek-v4」单价（重算历史记录 0 条）。");
 });

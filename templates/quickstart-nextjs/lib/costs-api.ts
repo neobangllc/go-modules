@@ -243,7 +243,7 @@ export type UpsertModelPricingPayload = {
 
 export type UpsertModelPricingResult = {
   rule: ModelPricingRule;
-  recalculated_runs: number;
+  recalculated_runs?: number;
 };
 
 export type RecalculateCostsPayload = {
@@ -252,7 +252,7 @@ export type RecalculateCostsPayload = {
 };
 
 export type RecalculateCostsResult = {
-  recalculated_runs: number;
+  recalculated_runs?: number;
 };
 
 export type CostsOverviewQuery = {
@@ -493,5 +493,65 @@ export function parsePricingFormDraft(draft: PricingFormDraft): ParsedPricingFor
       source: draft.source.trim() || "manual",
       recalculate: draft.recalculate
     }
+  };
+}
+
+export type LocalizedCostMessage = {
+  en: string;
+  zh: string;
+};
+
+export function shouldShowUnpricedBanner(
+  tab: CostsTab,
+  totals?: Pick<CostsTotals, "unpriced_runs"> | null
+): boolean {
+  return tab !== "pricing" && Boolean(totals && totals.unpriced_runs > 0);
+}
+
+export function normalizeRecalculatedRuns(value?: number | null): number {
+  const count = value ?? 0;
+  return typeof count === "number" && Number.isFinite(count) && count > 0 ? Math.trunc(count) : 0;
+}
+
+export function formatRecalculateMessage(
+  recalculatedRuns?: number | null,
+  options?: { modelName?: string }
+): LocalizedCostMessage {
+  const count = normalizeRecalculatedRuns(recalculatedRuns);
+  const modelName = options?.modelName?.trim();
+  if (count === 0) {
+    if (modelName) {
+      return {
+        en: `0 runs updated for "${modelName}". Add a pricing rule for this model first.`,
+        zh: `模型「${modelName}」共更新 0 条记录：请先为该模型配置单价规则后再重算。`
+      };
+    }
+    return {
+      en: "0 runs updated. Add a pricing rule for unpriced models first.",
+      zh: "共更新 0 条记录：请先为未定价模型配置单价规则后再重算。"
+    };
+  }
+  const runUnit = count === 1 ? "run" : "runs";
+  if (modelName) {
+    return {
+      en: `Recalculated ${count} ${runUnit} for "${modelName}".`,
+      zh: `已完成「${modelName}」重算，共更新 ${count} 条运行记录。`
+    };
+  }
+  return {
+    en: `Recalculated ${count} ${runUnit}.`,
+    zh: `已完成重算，共更新 ${count} 条运行记录。`
+  };
+}
+
+export function formatSavePricingMessage(
+  match: string,
+  recalculatedRuns?: number | null
+): LocalizedCostMessage {
+  const count = normalizeRecalculatedRuns(recalculatedRuns);
+  const runUnit = count === 1 ? "run" : "runs";
+  return {
+    en: `Saved pricing for "${match}" (recalculated ${count} ${runUnit}).`,
+    zh: `已保存「${match}」单价（重算历史记录 ${count} 条）。`
   };
 }

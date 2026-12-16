@@ -6,6 +6,8 @@ import { formatDate } from "@/lib/format";
 import {
   deleteModelPricing,
   formatRatePerMTok,
+  formatRecalculateMessage,
+  formatSavePricingMessage,
   formatTokens,
   formatTokensCompact,
   parsePricingFormDraft,
@@ -34,6 +36,13 @@ const emptyDraft: PricingFormDraft = {
   recalculate: true
 };
 
+type PricingPendingAction =
+  | { kind: "save" }
+  | { kind: "delete" }
+  | { kind: "recalculate"; scope: "unpriced" | "all" | "model"; modelName?: string };
+
+type PricingFeedbackScope = "top" | "recalculate";
+
 export function CostsPricingPanel({
   token,
   data,
@@ -54,6 +63,20 @@ export function CostsPricingPanel({
   const [draft, setDraft] = useState<PricingFormDraft>(emptyDraft);
   const [validationError, setValidationError] = useState<string>("");
   const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
+  const [pendingAction, setPendingAction] = useState<PricingPendingAction | null>(null);
+  const [feedbackScope, setFeedbackScope] = useState<PricingFeedbackScope>("top");
+
+  const isSaving = action.busy && pendingAction?.kind === "save";
+  const isDeleting = action.busy && pendingAction?.kind === "delete";
+  const isRecalculatingUnpriced = action.busy && pendingAction?.kind === "recalculate" && pendingAction.scope === "unpriced";
+  const isRecalculatingAll = action.busy && pendingAction?.kind === "recalculate" && pendingAction.scope === "all";
+
+  function isRecalculatingModel(modelName: string): boolean {
+    return action.busy
+      && pendingAction?.kind === "recalculate"
+      && pendingAction.scope === "model"
+      && pendingAction.modelName === modelName;
+  }
 
   function fillFromObserved(item: ObservedModelItem) {
     setValidationError("");
@@ -83,6 +106,7 @@ export function CostsPricingPanel({
 
   function handleSave(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (action.busy) return;
     const parsed = parsePricingFormDraft(draft);
     if (!parsed.ok) {
       setValidationError(parsed.error === "match_required"
@@ -91,34 +115,45 @@ export function CostsPricingPanel({
       return;
     }
     setValidationError("");
+    const nextPending: PricingPendingAction = { kind: "save" };
+    setFeedbackScope("top");
+    setPendingAction(nextPending);
     void action.run(
       () => upsertModelPricing(token, parsed.payload),
       (result) => {
-        action.setMessage(t({
-          en: `Saved pricing for "${result.rule.match}" (recalculated ${result.recalculated_runs} runs).`,
-          zh: `已保存「${result.rule.match}」单价（重算历史记录 ${result.recalculated_runs} 条）。`
-        }));
+        action.setMessage(t(formatSavePricingMessage(result.rule.match, result.recalculated_runs)));
         onChanged();
       }
-    );
+    ).finally(() => {
+      setPendingAction((current) => (current === nextPending ? null : current));
+    });
   }
 
-  function handleRecalculate(payload: { only_unpriced?: boolean; model_name?: string }) {
+  function handleRecalculate(
+    payload: { only_unpriced?: boolean; model_name?: string },
+    scope: "unpriced" | "all" | "model"
+  ) {
+    if (action.busy) return;
+    const nextPending: PricingPendingAction = { kind: "recalculate", scope, modelName: payload.model_name };
+    setFeedbackScope("recalculate");
+    setPendingAction(nextPending);
     void action.run(
       () => recalculateCosts(token, payload),
       (result) => {
-        action.setMessage(t({
-          en: `Recalculated ${result.recalculated_runs} runs.`,
-          zh: `已完成重算，共更新 ${result.recalculated_runs} 条运行记录。`
-        }));
+        action.setMessage(t(formatRecalculateMessage(result?.recalculated_runs, { modelName: payload.model_name })));
         onChanged();
       }
-    );
+    ).finally(() => {
+      setPendingAction((current) => (current === nextPending ? null : current));
+    });
   }
 
   function handleConfirmDelete() {
-    if (!deleteTarget) return;
+    if (!deleteTarget || action.busy) return;
     const match = deleteTarget;
+    const nextPending: PricingPendingAction = { kind: "delete" };
+    setFeedbackScope("top");
+    setPendingAction(nextPending);
     void action.run(
       () => deleteModelPricing(token, match),
       () => {
@@ -129,7 +164,9 @@ export function CostsPricingPanel({
         }));
         onChanged();
       }
-    );
+    ).finally(() => {
+      setPendingAction((current) => (current === nextPending ? null : current));
+    });
   }
 
   const observedColumns: DataColumn<ObservedModelItem>[] = [
@@ -178,8 +215,16 @@ export function CostsPricingPanel({
         <button type="button" className={`button ${adminStyles.tableAction}`} disabled={action.busy} onClick={() => fillFromObserved(row)}>
           {row.unpriced_runs > 0 ? t({ en: "Set price", zh: "填写单价" }) : t({ en: "Edit", zh: "编辑" })}
         </button>
-        <button type="button" className={`button ${adminStyles.tableAction}`} disabled={action.busy} onClick={() => handleRecalculate({ model_name: row.model_name })}>
-          {t({ en: "Recalculate", zh: "重算" })}
+        <button
+          type="button"
+          className={`button ${adminStyles.tableAction}`}
+          disabled={action.busy}
+          aria-busy={isRecalculatingModel(row.model_name)}
+          onClick={() => handleRecalculate({ model_name: row.model_name }, "model")}
+        >
+          {isRecalculatingModel(row.model_name)
+            ? <PendingLabel>{t({ en: "Recalculating…", zh: "重算中…" })}</PendingLabel>
+            : t({ en: "Recalculate", zh: "重算" })}
         </button>
       </div>
     }
@@ -241,10 +286,10 @@ export function CostsPricingPanel({
 
   return <div className={styles.pricingGrid}>
     <ConsoleError error={error} />
-    <ConsoleError error={action.error} />
-    {action.message ? <p role="status" className={adminStyles.dialogNote}>{action.message}</p> : null}
+    {feedbackScope === "top" ? <ConsoleError error={action.error} /> : null}
+    {feedbackScope === "top" && action.message ? <p role="status" aria-live="polite" className={adminStyles.dialogNote}>{action.message}</p> : null}
 
-    <Panel title={t({ en: "Set or update model pricing", zh: "填写 / 更新模型单价" })} subtitle={t({ en: "Enter USD per 1M tokens. Saving recalculates historical runs by default so unpriced costs update immediately.", zh: "填写每百万 Token 单价（USD / 1M tokens）。默认保存时自动重算历史记录，未定价运行会立即更新费用。" })}>
+    <Panel className={styles.pricingPanel} title={t({ en: "Set or update model pricing", zh: "填写 / 更新模型单价" })} subtitle={t({ en: "Enter USD per 1M tokens. Saving recalculates historical runs by default so unpriced costs update immediately.", zh: "填写每百万 Token 单价（USD / 1M tokens）。默认保存时自动重算历史记录，未定价运行会立即更新费用。" })}>
       <form ref={formRef} className={adminStyles.dialogForm} onSubmit={handleSave}>
         <div className={styles.pricingFormMeta}>
           <div className="field">
@@ -278,8 +323,8 @@ export function CostsPricingPanel({
           </label>
           <div className="button-row">
             <button type="button" className="button" disabled={action.busy} onClick={() => { setDraft(emptyDraft); setValidationError(""); }}>{t({ en: "Reset", zh: "重置" })}</button>
-            <button type="submit" className="button primary" disabled={action.busy} aria-busy={action.busy}>
-              {action.busy ? <PendingLabel>{t({ en: "Saving…", zh: "保存中…" })}</PendingLabel> : t({ en: "Save pricing", zh: "保存单价" })}
+            <button type="submit" className="button primary" disabled={action.busy} aria-busy={isSaving}>
+              {isSaving ? <PendingLabel>{t({ en: "Saving…", zh: "保存中…" })}</PendingLabel> : t({ en: "Save pricing", zh: "保存单价" })}
             </button>
           </div>
         </div>
@@ -293,14 +338,36 @@ export function CostsPricingPanel({
           <p>{t({ en: "Click a model to prefill the pricing form above, or trigger recalculation.", zh: "点击「填写单价 / 编辑」自动填入上方表单，也可直接触发历史重算。" })}</p>
         </div>
         <div className="button-row">
-          <button type="button" className="button" disabled={action.busy} onClick={() => handleRecalculate({ only_unpriced: true })}>
-            {t({ en: "Recalculate unpriced", zh: "重算未定价记录" })}
+          <button
+            type="button"
+            className="button"
+            disabled={action.busy}
+            aria-busy={isRecalculatingUnpriced}
+            onClick={() => handleRecalculate({ only_unpriced: true }, "unpriced")}
+          >
+            {isRecalculatingUnpriced
+              ? <PendingLabel>{t({ en: "Recalculating…", zh: "重算中…" })}</PendingLabel>
+              : t({ en: "Recalculate unpriced", zh: "重算未定价记录" })}
           </button>
-          <button type="button" className="button" disabled={action.busy} onClick={() => handleRecalculate({ only_unpriced: false })}>
-            {t({ en: "Recalculate all", zh: "全量重算" })}
+          <button
+            type="button"
+            className="button"
+            disabled={action.busy}
+            aria-busy={isRecalculatingAll}
+            onClick={() => handleRecalculate({ only_unpriced: false }, "all")}
+          >
+            {isRecalculatingAll
+              ? <PendingLabel>{t({ en: "Recalculating…", zh: "重算中…" })}</PendingLabel>
+              : t({ en: "Recalculate all", zh: "全量重算" })}
           </button>
         </div>
       </div>
+      {feedbackScope === "recalculate" && (action.error || action.message) ? (
+        <div className={styles.sectionFeedback}>
+          <ConsoleError error={action.error} />
+          {action.message ? <p role="status" aria-live="polite" className={adminStyles.dialogNote}>{action.message}</p> : null}
+        </div>
+      ) : null}
       <DataTable
         caption={t({ en: "Observed models", zh: "已出现过的模型" })}
         columns={observedColumns}
@@ -347,8 +414,8 @@ export function CostsPricingPanel({
       {(dismiss) => <div className={adminStyles.dialogForm}>
         <ConsoleError error={action.error} />
         <div className="button-row">
-          <button type="button" className="button primary" disabled={action.busy} onClick={handleConfirmDelete}>
-            {action.busy ? <PendingLabel>{t({ en: "Deleting…", zh: "删除中…" })}</PendingLabel> : t({ en: "Confirm delete", zh: "确认删除" })}
+          <button type="button" className="button primary" disabled={action.busy} aria-busy={isDeleting} onClick={handleConfirmDelete}>
+            {isDeleting ? <PendingLabel>{t({ en: "Deleting…", zh: "删除中…" })}</PendingLabel> : t({ en: "Confirm delete", zh: "确认删除" })}
           </button>
           <button type="button" className="button" disabled={action.busy} onClick={dismiss}>{t({ en: "Cancel", zh: "取消" })}</button>
         </div>
