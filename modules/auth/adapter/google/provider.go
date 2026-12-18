@@ -150,6 +150,9 @@ func (p *Provider) VerifyState(state string) error {
 	return nil
 }
 
+// AuthorizeURL builds the Google OAuth 2.0 authorization URL.
+// It defaults to prompt=select_account unless extra explicitly provides
+// "prompt", and omits access_type=offline unless supplied via extra.
 func (p *Provider) AuthorizeURL(state string, extra url.Values) (string, error) {
 	q := url.Values{
 		"client_id":     {p.cfg.ClientID},
@@ -157,13 +160,14 @@ func (p *Provider) AuthorizeURL(state string, extra url.Values) (string, error) 
 		"response_type": {"code"},
 		"scope":         {p.cfg.Scope},
 		"state":         {state},
-		"access_type":   {"offline"},
-		"prompt":        {"consent"},
 	}
 	for k, vs := range extra {
 		for _, v := range vs {
 			q.Add(k, v)
 		}
+	}
+	if !extra.Has("prompt") {
+		q.Set("prompt", "select_account")
 	}
 	return p.cfg.AuthorizeURL + "?" + q.Encode(), nil
 }

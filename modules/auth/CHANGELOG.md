@@ -7,6 +7,14 @@ top-level [VERSIONING.md](../../VERSIONING.md).
 
 ## [Unreleased]
 
+### Fixed
+
+- `adapter/google`: `(*Provider).AuthorizeURL` no longer hardcodes
+  `access_type=offline` and `prompt=consent`, which forced Google to re-prompt
+  for consent (and sometimes re-authenticate) on every login even though
+  `Exchange` does not use a refresh token. It now defaults to
+  `prompt=select_account` unless `prompt` is explicitly provided via `extra`.
+
 ## [v0.3.0] — 2026-11-18
 
 ### Breaking
