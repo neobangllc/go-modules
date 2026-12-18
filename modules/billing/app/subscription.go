@@ -115,7 +115,7 @@ func (s *SubscriptionService) Cancel(ctx context.Context, userID string, mode do
 //   - downgrades and yearly->monthly switches take effect at period end
 func (s *SubscriptionService) Change(ctx context.Context, userID string, in domain.SubscriptionChangeInput) (*ChangeResult, error) {
 	userID = strings.TrimSpace(userID)
-	if !in.Plan.Valid() || in.Plan == domain.PlanFree {
+	if !in.Plan.Valid() || in.Plan == domain.PlanFree || in.Plan == domain.PlanLifetime {
 		return nil, fmt.Errorf("%w: paid plan required", domain.ErrInvalidInput)
 	}
 	if !in.Interval.Valid() {
@@ -134,6 +134,9 @@ func (s *SubscriptionService) Change(ctx context.Context, userID string, in doma
 	current, err := s.provider.GetSubscription(ctx, subID)
 	if err != nil {
 		return nil, err
+	}
+	if current != nil && subscriptionStatusEnded(current.Status) {
+		return nil, domain.ErrNoActiveSubscription
 	}
 	if current != nil && (current.PendingPayment != nil || current.ScheduledChange != nil || current.CancelAtPeriodEnd || current.CancelEffectiveAt != nil) {
 		return nil, domain.ErrPendingSubscriptionChange
@@ -254,7 +257,7 @@ func (s *SubscriptionService) OpenBillingPortal(ctx context.Context, userID, ret
 // PreviewChange returns a user-facing preview of a plan or interval switch.
 func (s *SubscriptionService) PreviewChange(ctx context.Context, userID string, in domain.SubscriptionPreviewInput) (*domain.SubscriptionPreview, error) {
 	userID = strings.TrimSpace(userID)
-	if !in.Plan.Valid() || in.Plan == domain.PlanFree {
+	if !in.Plan.Valid() || in.Plan == domain.PlanFree || in.Plan == domain.PlanLifetime {
 		return nil, fmt.Errorf("%w: paid plan required", domain.ErrInvalidInput)
 	}
 	if !in.Interval.Valid() {

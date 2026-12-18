@@ -62,57 +62,113 @@ func (r *SubscriptionRepo) UpsertSnapshot(ctx context.Context, userID, provider 
 	}
 
 	terminalStatuses := []any{string(domain.StatusCanceled), string(domain.StatusIncompleteExpired)}
+	sameSubSQL := `(COALESCE(billing_subscriptions.provider_subscription_id, '') <> '' AND COALESCE(billing_subscriptions.provider_subscription_id, '') = COALESCE(excluded.provider_subscription_id, ''))`
+	freshSQL := `(
+		(billing_subscriptions.plan <> ? OR excluded.plan = ?)
+		AND (
+			(excluded.plan = ? AND billing_subscriptions.plan <> ?)
+			OR excluded.snapshot_occurred_at > COALESCE(billing_subscriptions.snapshot_occurred_at, billing_subscriptions.updated_at)
+			OR (
+				excluded.snapshot_occurred_at = COALESCE(billing_subscriptions.snapshot_occurred_at, billing_subscriptions.updated_at)
+				AND (
+					(
+						COALESCE(billing_subscriptions.provider_subscription_id, '') = COALESCE(excluded.provider_subscription_id, '')
+						AND (billing_subscriptions.status NOT IN (?, ?) OR excluded.status IN (?, ?))
+					)
+					OR (
+						COALESCE(billing_subscriptions.provider_subscription_id, '') <> COALESCE(excluded.provider_subscription_id, '')
+						AND (billing_subscriptions.status IN (?, ?) OR excluded.status NOT IN (?, ?))
+					)
+				)
+			)
+		)
+	)`
+	freshVars := []any{
+		string(domain.PlanLifetime), string(domain.PlanLifetime),
+		string(domain.PlanLifetime), string(domain.PlanLifetime),
+		terminalStatuses[0], terminalStatuses[1], terminalStatuses[0], terminalStatuses[1],
+		terminalStatuses[0], terminalStatuses[1], terminalStatuses[0], terminalStatuses[1],
+	}
+	gapFillSQL := `(
+		billing_subscriptions.plan <> ?
+		AND ` + sameSubSQL + `
+		AND billing_subscriptions.period_end IS NULL
+		AND excluded.period_end IS NOT NULL
+	)`
+	whereVars := append(append([]any{}, freshVars...), string(domain.PlanLifetime))
+
+	freshOrKeep := func(col string) clause.Assignment {
+		return clause.Assignment{
+			Column: clause.Column{Name: col},
+			Value: gorm.Expr(
+				`CASE WHEN `+freshSQL+` THEN excluded.`+col+` ELSE billing_subscriptions.`+col+` END`,
+				freshVars...,
+			),
+		}
+	}
+	freshPreserveBlankOnSameSub := func(col string) clause.Assignment {
+		return clause.Assignment{
+			Column: clause.Column{Name: col},
+			Value: gorm.Expr(
+				`CASE WHEN `+freshSQL+` THEN (CASE WHEN `+sameSubSQL+` AND excluded.`+col+` = '' THEN billing_subscriptions.`+col+` ELSE excluded.`+col+` END) WHEN billing_subscriptions.`+col+` = '' THEN excluded.`+col+` ELSE billing_subscriptions.`+col+` END`,
+				freshVars...,
+			),
+		}
+	}
+
 	result := r.db.WithContext(ctx).
 		Clauses(clause.OnConflict{
 			Columns: []clause.Column{
 				{Name: "user_id"},
 				{Name: "provider"},
 			},
-			DoUpdates: clause.AssignmentColumns([]string{
-				"provider_customer_id",
-				"provider_subscription_id",
-				"provider_price_id",
-				"provider_product_id",
-				"product_type",
-				"plan",
-				"billing_interval",
-				"status",
-				"cancel_at_period_end",
-				"period_start",
-				"period_end",
-				"cancel_effective_at",
-				"snapshot_occurred_at",
-				"snapshot_event_id",
-				"raw_snapshot_json",
-				"updated_at",
-			}),
-			Where: clause.Where{Exprs: []clause.Expression{clause.Expr{
-				SQL: `
-					(billing_subscriptions.plan <> ? OR excluded.plan = ?)
-					AND (
-						(excluded.plan = ? AND billing_subscriptions.plan <> ?)
-						OR excluded.snapshot_occurred_at > COALESCE(billing_subscriptions.snapshot_occurred_at, billing_subscriptions.updated_at)
-						OR (
-							excluded.snapshot_occurred_at = COALESCE(billing_subscriptions.snapshot_occurred_at, billing_subscriptions.updated_at)
-							AND (
-								(
-									COALESCE(billing_subscriptions.provider_subscription_id, '') = COALESCE(excluded.provider_subscription_id, '')
-									AND (billing_subscriptions.status NOT IN (?, ?) OR excluded.status IN (?, ?))
-								)
-								OR (
-									COALESCE(billing_subscriptions.provider_subscription_id, '') <> COALESCE(excluded.provider_subscription_id, '')
-									AND (billing_subscriptions.status IN (?, ?) OR excluded.status NOT IN (?, ?))
-								)
-							)
-						)
-					)
-				`,
-				Vars: []any{
-					string(domain.PlanLifetime), string(domain.PlanLifetime),
-					string(domain.PlanLifetime), string(domain.PlanLifetime),
-					terminalStatuses[0], terminalStatuses[1], terminalStatuses[0], terminalStatuses[1],
-					terminalStatuses[0], terminalStatuses[1], terminalStatuses[0], terminalStatuses[1],
+			DoUpdates: clause.Set{
+				freshPreserveBlankOnSameSub("provider_customer_id"),
+				freshOrKeep("provider_subscription_id"),
+				freshPreserveBlankOnSameSub("provider_price_id"),
+				freshPreserveBlankOnSameSub("provider_product_id"),
+				freshPreserveBlankOnSameSub("product_type"),
+				freshOrKeep("plan"),
+				freshPreserveBlankOnSameSub("billing_interval"),
+				freshOrKeep("status"),
+				{
+					Column: clause.Column{Name: "cancel_at_period_end"},
+					Value: gorm.Expr(
+						`CASE WHEN `+freshSQL+` THEN (CASE WHEN `+sameSubSQL+` AND excluded.period_end IS NULL AND billing_subscriptions.cancel_at_period_end THEN billing_subscriptions.cancel_at_period_end ELSE excluded.cancel_at_period_end END) ELSE billing_subscriptions.cancel_at_period_end END`,
+						freshVars...,
+					),
 				},
+				{
+					Column: clause.Column{Name: "period_start"},
+					Value: gorm.Expr(
+						`CASE WHEN `+freshSQL+` THEN (CASE WHEN `+sameSubSQL+` THEN COALESCE(excluded.period_start, billing_subscriptions.period_start) ELSE excluded.period_start END) ELSE COALESCE(billing_subscriptions.period_start, excluded.period_start) END`,
+						freshVars...,
+					),
+				},
+				{
+					Column: clause.Column{Name: "period_end"},
+					Value: gorm.Expr(
+						`CASE WHEN ` + sameSubSQL + ` THEN COALESCE(excluded.period_end, billing_subscriptions.period_end) ELSE excluded.period_end END`,
+					),
+				},
+				{
+					Column: clause.Column{Name: "cancel_effective_at"},
+					Value: gorm.Expr(
+						`CASE WHEN `+freshSQL+` THEN (CASE WHEN `+sameSubSQL+` AND excluded.period_end IS NULL THEN COALESCE(excluded.cancel_effective_at, billing_subscriptions.cancel_effective_at) ELSE excluded.cancel_effective_at END) WHEN billing_subscriptions.cancel_at_period_end AND billing_subscriptions.cancel_effective_at IS NULL THEN COALESCE(excluded.cancel_effective_at, excluded.period_end) ELSE billing_subscriptions.cancel_effective_at END`,
+						freshVars...,
+					),
+				},
+				freshOrKeep("snapshot_occurred_at"),
+				freshOrKeep("snapshot_event_id"),
+				freshOrKeep("raw_snapshot_json"),
+				{
+					Column: clause.Column{Name: "updated_at"},
+					Value:  gorm.Expr("excluded.updated_at"),
+				},
+			},
+			Where: clause.Where{Exprs: []clause.Expression{clause.Expr{
+				SQL:  `(` + freshSQL + ` OR ` + gapFillSQL + `)`,
+				Vars: whereVars,
 			}}},
 		}).
 		Create(row)

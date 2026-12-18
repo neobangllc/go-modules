@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"time"
 
 	"github.com/brizenchi/go-modules/modules/billing/domain"
 	"github.com/brizenchi/go-modules/modules/billing/event"
@@ -286,7 +287,112 @@ func (s *WebhookService) persistSubscriptionSnapshot(ctx context.Context, env ev
 	if err != nil {
 		return false, fmt.Errorf("billing: persist %s snapshot: %w", env.Kind, err)
 	}
+	if !applied {
+		repaired, repairErr := s.repairMissingPeriodEnd(ctx, env, *snapshot)
+		if repairErr != nil {
+			slog.WarnContext(ctx, "billing: repair incomplete subscription snapshot failed",
+				"provider", env.Provider,
+				"subscription_id", snapshot.ProviderSubscriptionID,
+				"event_id", env.ProviderEventID,
+				"error", repairErr,
+			)
+		} else if repaired {
+			return true, nil
+		}
+	}
 	return applied, nil
+}
+
+// repairMissingPeriodEnd fills missing period dates when a stale event arrives
+// for a subscription whose stored snapshot lacks PeriodEnd (e.g. a checkout
+// fallback was persisted before customer.subscription.* arrived). It refreshes
+// live from the provider first, falling back to filling only missing dates from
+// the incoming event without regressing newer status or plan fields.
+func (s *WebhookService) repairMissingPeriodEnd(ctx context.Context, env event.Envelope, incoming domain.SubscriptionSnapshot) (bool, error) {
+	subID := strings.TrimSpace(incoming.ProviderSubscriptionID)
+	if subID == "" || incoming.ProductType == domain.ProductLifetime || incoming.Plan == domain.PlanLifetime {
+		return false, nil
+	}
+	reader, ok := s.subs.(port.SubscriptionReader)
+	if !ok {
+		return false, nil
+	}
+	existing, err := reader.FindByProviderSubscriptionID(ctx, subID)
+	if err != nil || existing == nil {
+		return false, nil
+	}
+	if existing.UserID != env.UserID || existing.Provider != env.Provider {
+		return false, nil
+	}
+	if existing.PeriodEnd != nil || strings.EqualFold(strings.TrimSpace(existing.Plan), string(domain.PlanLifetime)) {
+		return false, nil
+	}
+
+	nextVersionTime := func(base time.Time) time.Time {
+		t := base.UTC()
+		if existing.SnapshotOccurredAt != nil && !t.After(*existing.SnapshotOccurredAt) {
+			t = existing.SnapshotOccurredAt.UTC().Add(time.Second)
+		}
+		if !existing.UpdatedAt.IsZero() && !t.After(existing.UpdatedAt) {
+			t = existing.UpdatedAt.UTC().Add(time.Second)
+		}
+		return t
+	}
+
+	if s.provider != nil && s.provider.Enabled() {
+		if live, err := s.provider.GetSubscription(ctx, subID); err == nil && live != nil && live.PeriodEnd != nil {
+			if live.ProductType == "" && existing.ProductType != "" {
+				live.ProductType = domain.ProductType(existing.ProductType)
+			}
+			return s.subs.UpsertSnapshot(ctx, env.UserID, env.Provider, *live, nextVersionTime(time.Now()), "refresh:"+subID)
+		}
+	}
+
+	if incoming.PeriodEnd == nil {
+		return false, nil
+	}
+	repaired := snapshotFromBillingRow(existing)
+	if repaired.PeriodStart == nil {
+		repaired.PeriodStart = incoming.PeriodStart
+	}
+	repaired.PeriodEnd = incoming.PeriodEnd
+	if repaired.ProviderProductID == "" {
+		repaired.ProviderProductID = incoming.ProviderProductID
+	}
+	if repaired.ProviderPriceID == "" {
+		repaired.ProviderPriceID = incoming.ProviderPriceID
+	}
+	if repaired.ProviderCustomerID == "" {
+		repaired.ProviderCustomerID = incoming.ProviderCustomerID
+	}
+	if !repaired.Interval.Valid() {
+		repaired.Interval = incoming.Interval
+	}
+	if repaired.CancelAtPeriodEnd && repaired.CancelEffectiveAt == nil {
+		if incoming.CancelEffectiveAt != nil {
+			repaired.CancelEffectiveAt = incoming.CancelEffectiveAt
+		} else {
+			repaired.CancelEffectiveAt = incoming.PeriodEnd
+		}
+	}
+	return s.subs.UpsertSnapshot(ctx, env.UserID, env.Provider, repaired, nextVersionTime(env.OccurredAt), env.ProviderEventID)
+}
+
+func snapshotFromBillingRow(row *domain.BillingSubscription) domain.SubscriptionSnapshot {
+	return domain.SubscriptionSnapshot{
+		ProviderSubscriptionID: row.ProviderSubscriptionID,
+		ProviderCustomerID:     row.ProviderCustomerID,
+		ProviderPriceID:        row.ProviderPriceID,
+		ProviderProductID:      row.ProviderProductID,
+		ProductType:            domain.ProductType(row.ProductType),
+		Plan:                   domain.PlanType(row.Plan),
+		Interval:               domain.BillingInterval(row.BillingInterval),
+		Status:                 domain.SubscriptionStatus(row.Status),
+		CancelAtPeriodEnd:      row.CancelAtPeriodEnd,
+		PeriodStart:            row.PeriodStart,
+		PeriodEnd:              row.PeriodEnd,
+		CancelEffectiveAt:      row.CancelEffectiveAt,
+	}
 }
 
 // IsSignatureError reports whether err originates from webhook signature verification.

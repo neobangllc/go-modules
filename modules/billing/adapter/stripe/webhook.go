@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	providerevent "github.com/stripe/stripe-go/v76/event"
+	"log/slog"
 	"math"
 	"strconv"
 	"strings"
@@ -240,9 +241,10 @@ func (p *Provider) onCheckoutCompletedContext(ctx context.Context, data map[stri
 		return nil, nil
 	}
 
-	// Subscription checkout — emit an Activated. The payload-derived snapshot
-	// uses the server-owned price mapping since the session payload carries little
-	// subscription info; subsequent subscription.updated events refine it.
+	// Subscription checkout — prefer a complete subscription snapshot (either
+	// expanded on the session payload or fetched live via GetSubscription) so
+	// PeriodStart, PeriodEnd, and cancellation flags are populated immediately.
+	// Fall back to the payload-derived snapshot if fetching fails.
 	snap := domain.SubscriptionSnapshot{
 		ProviderSubscriptionID: invoiceSubscriptionID(data),
 		ProviderCustomerID:     getString(data, "customer"),
@@ -257,7 +259,68 @@ func (p *Provider) onCheckoutCompletedContext(ctx context.Context, data map[stri
 	if trialDays > 0 {
 		snap.Status = domain.StatusTrialing
 	}
+	if expanded, ok := data["subscription"].(map[string]any); ok && len(expanded) > 0 {
+		mergeCheckoutSubscriptionSnapshot(&snap, p.snapshotFromMap(expanded))
+	} else if snap.ProviderSubscriptionID != "" && p.hasAPICredentials() {
+		fetched, err := p.GetSubscription(ctx, snap.ProviderSubscriptionID)
+		if err != nil {
+			slog.WarnContext(ctx, "stripe: checkout subscription refresh failed, using session fallback",
+				"subscription_id", snap.ProviderSubscriptionID,
+				"error", err,
+			)
+		} else {
+			mergeCheckoutSubscriptionSnapshot(&snap, fetched)
+		}
+	}
 	return []event.Envelope{mk(event.KindSubscriptionActivated, event.SubscriptionActivated{Snapshot: snap})}, nil
+}
+
+func (p *Provider) hasAPICredentials() bool {
+	return strings.TrimSpace(p.cfg.SecretKey) != "" || strings.TrimSpace(stripesdk.Key) != ""
+}
+
+func mergeCheckoutSubscriptionSnapshot(dst *domain.SubscriptionSnapshot, src *domain.SubscriptionSnapshot) {
+	if dst == nil || src == nil {
+		return
+	}
+	if src.ProviderSubscriptionID != "" {
+		dst.ProviderSubscriptionID = src.ProviderSubscriptionID
+	}
+	if src.ProviderCustomerID != "" {
+		dst.ProviderCustomerID = src.ProviderCustomerID
+	}
+	if src.ProviderPriceID != "" {
+		dst.ProviderPriceID = src.ProviderPriceID
+	}
+	if src.ProviderProductID != "" {
+		dst.ProviderProductID = src.ProviderProductID
+	}
+	if src.Plan != "" && src.Plan != domain.PlanFree {
+		dst.Plan = src.Plan
+	}
+	if src.Interval.Valid() {
+		dst.Interval = src.Interval
+	}
+	if src.Status != "" && src.Status != domain.StatusIncomplete {
+		dst.Status = src.Status
+	}
+	if src.PeriodStart != nil {
+		dst.PeriodStart = src.PeriodStart
+	}
+	if src.PeriodEnd != nil {
+		dst.PeriodEnd = src.PeriodEnd
+	}
+	dst.CancelAtPeriodEnd = src.CancelAtPeriodEnd
+	if src.CancelEffectiveAt != nil {
+		dst.CancelEffectiveAt = src.CancelEffectiveAt
+	}
+	if src.ScheduledChange != nil {
+		dst.ScheduledChange = src.ScheduledChange
+	}
+	if src.PendingPayment != nil {
+		dst.PendingPayment = src.PendingPayment
+	}
+	dst.ProductType = domain.ProductSubscription
 }
 
 func (p *Provider) onInvoicePaid(data map[string]any, mk func(event.Kind, any) event.Envelope) []event.Envelope {
@@ -372,6 +435,12 @@ func (p *Provider) snapshotFromMap(data map[string]any) *domain.SubscriptionSnap
 				snap.Plan, snap.Interval = p.cfg.PlanForPrice(snap.ProviderPriceID)
 			}
 		}
+	}
+	if snap.PeriodStart == nil && snap.Status == domain.StatusTrialing {
+		snap.PeriodStart = unixToTimePtr(getInt64(data, "trial_start"))
+	}
+	if snap.PeriodEnd == nil && snap.Status == domain.StatusTrialing {
+		snap.PeriodEnd = unixToTimePtr(getInt64(data, "trial_end"))
 	}
 	if snap.CancelEffectiveAt == nil && snap.CancelAtPeriodEnd {
 		snap.CancelEffectiveAt = snap.PeriodEnd

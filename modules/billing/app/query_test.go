@@ -100,3 +100,29 @@ func TestGetSubscription_UsesCanonicalTerminalSnapshotWithoutProviderLookup(t *t
 		t.Fatalf("view=%+v, want canonical canceled pro subscription", view)
 	}
 }
+
+func TestQueryServicePreviewSubscriptionChangeResolvesTrialMode(t *testing.T) {
+	prov := newMockProvider()
+	prov.subSnapshot = &domain.SubscriptionSnapshot{
+		ProviderSubscriptionID: "sub_trial",
+		Plan:                   domain.PlanPremium,
+		Interval:               domain.IntervalYearly,
+		Status:                 domain.StatusTrialing,
+	}
+	store := newMockCustomerStore(port.Customer{
+		UserID:                 "u1",
+		ProviderCustomerID:     "cus_trial",
+		ProviderSubscriptionID: "sub_trial",
+	})
+
+	preview, err := NewQueryService(prov, store).PreviewSubscriptionChange(t.Context(), "u1", domain.SubscriptionPreviewInput{
+		Plan:     domain.PlanStarter,
+		Interval: domain.IntervalMonthly,
+	})
+	if err != nil {
+		t.Fatalf("PreviewSubscriptionChange: %v", err)
+	}
+	if preview.Mode != domain.ChangeModeImmediateProrated {
+		t.Fatalf("preview mode = %q, want %q", preview.Mode, domain.ChangeModeImmediateProrated)
+	}
+}

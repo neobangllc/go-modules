@@ -310,7 +310,7 @@ func (h *Handler) ChangeSubscription(c *gin.Context) {
 	}
 
 	plan := domain.PlanType(strings.ToLower(strings.TrimSpace(req.Plan)))
-	if !plan.Valid() || plan == domain.PlanFree {
+	if !plan.Valid() || plan == domain.PlanFree || plan == domain.PlanLifetime {
 		respondError(c, http.StatusBadRequest, "plan must be starter, pro, or premium")
 		return
 	}
@@ -359,7 +359,7 @@ func (h *Handler) PreviewSubscriptionChange(c *gin.Context) {
 	}
 
 	plan := domain.PlanType(strings.ToLower(strings.TrimSpace(req.Plan)))
-	if !plan.Valid() || plan == domain.PlanFree {
+	if !plan.Valid() || plan == domain.PlanFree || plan == domain.PlanLifetime {
 		respondError(c, http.StatusBadRequest, "plan must be starter, pro, or premium")
 		return
 	}

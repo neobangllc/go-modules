@@ -10,6 +10,8 @@ top-level [VERSIONING.md](../../VERSIONING.md).
 ### Added
 
 - `domain.ErrAccountNotFound` for missing host accounts returned by `port.AccountLookup`.
+- Optional `port.SubscriptionReader` capability for inspecting stored subscription snapshots during webhook reconciliation.
+- `domain.InvoiceItem` fields `AmountPaid`, `AmountRemaining` (integer minor units), and `HostedInvoiceURL`, with explicit backward-compatible PascalCase JSON tags.
 
 ### Changed
 
@@ -24,6 +26,9 @@ top-level [VERSIONING.md](../../VERSIONING.md).
 
 ### Fixed
 
+- Populate full subscription snapshots (including `PeriodStart`, `PeriodEnd`, and cancellation flags) on `checkout.session.completed`, defend `SubscriptionRepo.UpsertSnapshot` against incomplete snapshots overwriting existing period/cancel fields to NULL, and backfill missing `period_end` on stale out-of-order events without regressing status.
+- Report billed amount (`AmountDue`/`Total` fallback to `AmountPaid`) instead of `$0` for unpaid invoices in Stripe `ListInvoices`, and bound Stripe invoice listing with `Limit=100` and a scan cap.
+- Handle trialing subscription previews and changes safely under clock skew, missing top-level `current_period_end`, `period_end` mode overrides, terminal schedules, and direct `QueryService.PreviewSubscriptionChange` / `ScheduleSubscriptionChange` calls; reject `PlanLifetime` and ended subscriptions cleanly before calling Stripe.
 - Map missing host accounts (`gorm.ErrRecordNotFound`, `sql.ErrNoRows`, or
   `domain.ErrAccountNotFound`) from `CustomerStore.LoadCustomer` and
   `UserResolver.Resolve` to `domain.ErrAccountNotFound`, and respond with

@@ -358,3 +358,152 @@ func TestWebhookUsesContextParserAndReplayRequiresProviderCapability(t *testing.
 		t.Fatalf("unsupported replay: %v", err)
 	}
 }
+
+type repairableSubscriptionRepo struct {
+	row        *domain.BillingSubscription
+	upsertHits int
+}
+
+func (r *repairableSubscriptionRepo) UpsertSnapshot(_ context.Context, userID, provider string, snapshot domain.SubscriptionSnapshot, occurredAt time.Time, eventID string) (bool, error) {
+	r.upsertHits++
+	if r.row != nil && r.row.SnapshotOccurredAt != nil && !occurredAt.After(*r.row.SnapshotOccurredAt) {
+		// Simulate a repository without SQL gap-fill rejecting older timestamps.
+		return false, nil
+	}
+	occ := occurredAt.UTC()
+	r.row = &domain.BillingSubscription{
+		UserID:                 userID,
+		Provider:               provider,
+		ProviderCustomerID:     snapshot.ProviderCustomerID,
+		ProviderSubscriptionID: snapshot.ProviderSubscriptionID,
+		ProviderPriceID:        snapshot.ProviderPriceID,
+		ProviderProductID:      snapshot.ProviderProductID,
+		ProductType:            string(snapshot.ProductType),
+		Plan:                   string(snapshot.Plan),
+		BillingInterval:        string(snapshot.Interval),
+		Status:                 string(snapshot.Status),
+		CancelAtPeriodEnd:      snapshot.CancelAtPeriodEnd,
+		PeriodStart:            snapshot.PeriodStart,
+		PeriodEnd:              snapshot.PeriodEnd,
+		CancelEffectiveAt:      snapshot.CancelEffectiveAt,
+		SnapshotOccurredAt:     &occ,
+		SnapshotEventID:        eventID,
+	}
+	return true, nil
+}
+
+func (r *repairableSubscriptionRepo) FindByProviderSubscriptionID(_ context.Context, subscriptionID string) (*domain.BillingSubscription, error) {
+	if r.row == nil || r.row.ProviderSubscriptionID != subscriptionID {
+		return nil, errors.New("not found")
+	}
+	cp := *r.row
+	return &cp, nil
+}
+
+func TestWebhook_StaleEventRepairsMissingPeriodEndViaLiveRefreshAndFallback(t *testing.T) {
+	pStart := time.Unix(1765000000, 0).UTC()
+	pEnd := time.Unix(1767592000, 0).UTC()
+	tCheckout := time.Unix(1765000003, 0).UTC()
+	tCreated := time.Unix(1765000000, 0).UTC()
+
+	t.Run("repairs missing period_end via provider GetSubscription", func(t *testing.T) {
+		prov := newMockProvider()
+		prov.name = "stripe"
+		prov.subSnapshot = &domain.SubscriptionSnapshot{
+			ProviderSubscriptionID: "sub_repair",
+			ProviderCustomerID:     "cus_1",
+			Plan:                   domain.PlanPro,
+			Interval:               domain.IntervalMonthly,
+			Status:                 domain.StatusActive,
+			PeriodStart:            &pStart,
+			PeriodEnd:              &pEnd,
+		}
+		subs := &repairableSubscriptionRepo{
+			row: &domain.BillingSubscription{
+				UserID:                 "u1",
+				Provider:               "stripe",
+				ProviderCustomerID:     "cus_1",
+				ProviderSubscriptionID: "sub_repair",
+				ProductType:            string(domain.ProductSubscription),
+				Plan:                   string(domain.PlanPro),
+				BillingInterval:        string(domain.IntervalMonthly),
+				Status:                 string(domain.StatusActive),
+				SnapshotOccurredAt:     &tCheckout,
+				SnapshotEventID:        "evt_checkout",
+			},
+		}
+		prov.parseResult = &port.WebhookParseResult{
+			ProviderEventID: "evt_created_stale",
+			Type:            "customer.subscription.created",
+			UserHint:        port.UserHint{UserID: "u1"},
+			Envelopes: []event.Envelope{{
+				Kind:       event.KindSubscriptionUpdated,
+				OccurredAt: tCreated,
+				Payload: event.SubscriptionUpdated{Snapshot: domain.SubscriptionSnapshot{
+					ProviderSubscriptionID: "sub_repair",
+					Plan:                   domain.PlanPro,
+					Interval:               domain.IntervalMonthly,
+					Status:                 domain.StatusIncomplete,
+				}},
+			}},
+		}
+		svc := NewWebhookService(prov, newMockRepo(), subs, &mockResolver{}, newMockBus())
+		if _, err := svc.Process(t.Context(), nil, "sig"); err != nil {
+			t.Fatalf("Process: %v", err)
+		}
+		if subs.row.PeriodEnd == nil || !subs.row.PeriodEnd.Equal(pEnd) {
+			t.Fatalf("period_end not repaired via GetSubscription: %+v", subs.row)
+		}
+		if subs.row.Status != string(domain.StatusActive) {
+			t.Fatalf("status = %q, want active", subs.row.Status)
+		}
+	})
+
+	t.Run("falls back to incoming event period_end without regressing status when GetSubscription fails", func(t *testing.T) {
+		prov := newMockProvider()
+		prov.name = "stripe"
+		prov.subErr = errors.New("stripe temporary failure")
+		subs := &repairableSubscriptionRepo{
+			row: &domain.BillingSubscription{
+				UserID:                 "u1",
+				Provider:               "stripe",
+				ProviderCustomerID:     "cus_1",
+				ProviderSubscriptionID: "sub_repair_fb",
+				ProductType:            string(domain.ProductSubscription),
+				Plan:                   string(domain.PlanPro),
+				BillingInterval:        string(domain.IntervalMonthly),
+				Status:                 string(domain.StatusActive),
+				SnapshotOccurredAt:     &tCheckout,
+				SnapshotEventID:        "evt_checkout",
+			},
+		}
+		prov.parseResult = &port.WebhookParseResult{
+			ProviderEventID: "evt_created_stale_fb",
+			Type:            "customer.subscription.created",
+			UserHint:        port.UserHint{UserID: "u1"},
+			Envelopes: []event.Envelope{{
+				Kind:       event.KindSubscriptionUpdated,
+				OccurredAt: tCreated,
+				Payload: event.SubscriptionUpdated{Snapshot: domain.SubscriptionSnapshot{
+					ProviderSubscriptionID: "sub_repair_fb",
+					ProviderProductID:      "prod_pro",
+					Plan:                   domain.PlanPro,
+					Interval:               domain.IntervalMonthly,
+					Status:                 domain.StatusIncomplete,
+					PeriodStart:            &pStart,
+					PeriodEnd:              &pEnd,
+				}},
+			}},
+		}
+		svc := NewWebhookService(prov, newMockRepo(), subs, &mockResolver{}, newMockBus())
+		if _, err := svc.Process(t.Context(), nil, "sig"); err != nil {
+			t.Fatalf("Process: %v", err)
+		}
+		if subs.row.PeriodStart == nil || !subs.row.PeriodStart.Equal(pStart) || subs.row.PeriodEnd == nil || !subs.row.PeriodEnd.Equal(pEnd) {
+			t.Fatalf("period dates not backfilled: %+v", subs.row)
+		}
+		if subs.row.Status != string(domain.StatusActive) {
+			t.Fatalf("status regressed to %q, want active", subs.row.Status)
+		}
+	})
+}

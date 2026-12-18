@@ -109,5 +109,13 @@ func (s *QueryService) PreviewSubscriptionChange(ctx context.Context, userID str
 	if err != nil {
 		return nil, err
 	}
-	return s.provider.PreviewSubscriptionChange(ctx, cust.ProviderCustomerID, cust.ProviderSubscriptionID, in)
+	subID := strings.TrimSpace(cust.ProviderSubscriptionID)
+	if subID != "" {
+		current, err := s.provider.GetSubscription(ctx, subID)
+		if err != nil {
+			return nil, err
+		}
+		in.Mode = resolvePreviewMode(current, in)
+	}
+	return s.provider.PreviewSubscriptionChange(ctx, cust.ProviderCustomerID, subID, in)
 }

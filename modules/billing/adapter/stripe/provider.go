@@ -436,7 +436,7 @@ func (p *Provider) ChangeSubscription(ctx context.Context, subID string, in doma
 	if subID == "" {
 		return nil, fmt.Errorf("%w: subscription_id required", domain.ErrInvalidInput)
 	}
-	if !in.Plan.Valid() || in.Plan == domain.PlanFree {
+	if !in.Plan.Valid() || in.Plan == domain.PlanFree || in.Plan == domain.PlanLifetime {
 		return nil, fmt.Errorf("%w: paid plan required", domain.ErrInvalidInput)
 	}
 	if !in.Interval.Valid() {
@@ -472,10 +472,16 @@ func (p *Provider) ChangeSubscription(ctx context.Context, subID string, in doma
 		ProrationBehavior: stripesdk.String("always_invoice"),
 		PaymentBehavior:   stripesdk.String("pending_if_incomplete"),
 	}
-	if hasRemainingTrial(current) {
+	if isTrialingSubscription(current) {
 		// Keep the original trial deadline; the paid cycle starts there.
-		// No immediate payment is due, so a pending payment update is unnecessary.
-		params.TrialEnd = stripesdk.Int64(current.TrialEnd)
+		// Never send billing_cycle_anchor while Stripe considers the
+		// subscription trialing, and only pass an explicit trial_end when it
+		// is still in the future to avoid past-timestamp errors under clock
+		// skew or test clocks. No immediate payment is due, so a pending
+		// payment update is unnecessary.
+		if current.TrialEnd > time.Now().Unix() {
+			params.TrialEnd = stripesdk.Int64(current.TrialEnd)
+		}
 		params.ProrationBehavior = stripesdk.String("none")
 		params.PaymentBehavior = nil
 	} else if in.Mode == domain.ChangeModeImmediateResetCycle {
@@ -586,6 +592,10 @@ func (p *Provider) ScheduleSubscriptionChange(ctx context.Context, subID string,
 		},
 	}
 
+	if isTrialingSubscription(current) && current.TrialEnd > start && current.TrialEnd <= end {
+		params.Phases[0].TrialEnd = stripesdk.Int64(current.TrialEnd)
+	}
+
 	params.Context = ctx
 	updatedSchedule, err := subscriptionschedule.Update(scheduleID, params)
 	if err != nil {
@@ -673,6 +683,11 @@ func (p *Provider) GetDefaultPaymentMethod(ctx context.Context, customerID strin
 	}, nil
 }
 
+const (
+	stripeInvoicePageLimit = 100
+	maxInvoiceListScan     = 500
+)
+
 func (p *Provider) ListInvoices(ctx context.Context, customerID string, page, limit int) ([]domain.InvoiceItem, int, error) {
 	if !p.cfg.Enabled {
 		return nil, 0, domain.ErrProviderDisabled
@@ -691,10 +706,20 @@ func (p *Provider) ListInvoices(ctx context.Context, customerID string, page, li
 	}
 
 	offset := (page - 1) * limit
+	scanCap := offset + limit
+	if scanCap < stripeInvoicePageLimit {
+		scanCap = stripeInvoicePageLimit
+	}
+	if scanCap > maxInvoiceListScan {
+		scanCap = maxInvoiceListScan
+	}
+
 	total := 0
+	hasMore := false
 	items := make([]domain.InvoiceItem, 0, limit)
 
 	params := &stripesdk.InvoiceListParams{Customer: stripesdk.String(customerID)}
+	params.Limit = stripesdk.Int64(stripeInvoicePageLimit)
 	params.Context = ctx
 	iter := invoice.List(params)
 	for iter.Next() {
@@ -705,20 +730,45 @@ func (p *Provider) ListInvoices(ctx context.Context, customerID string, page, li
 		if total >= offset && len(items) < limit {
 			created := time.Unix(inv.Created, 0).UTC()
 			items = append(items, domain.InvoiceItem{
-				ID:        inv.ID,
-				AmountUSD: float64(inv.AmountPaid) / 100.0,
-				Status:    string(inv.Status),
-				Period:    created.Format("2006-01"),
-				PDFURL:    inv.InvoicePDF,
-				CreatedAt: created,
+				ID:               inv.ID,
+				AmountUSD:        float64(invoiceDisplayAmount(inv)) / 100.0,
+				AmountPaid:       inv.AmountPaid,
+				AmountRemaining:  inv.AmountRemaining,
+				Status:           string(inv.Status),
+				Period:           created.Format("2006-01"),
+				PDFURL:           inv.InvoicePDF,
+				HostedInvoiceURL: inv.HostedInvoiceURL,
+				CreatedAt:        created,
 			})
 		}
 		total++
+		if total >= scanCap {
+			if meta := iter.Meta(); meta != nil && meta.HasMore {
+				hasMore = true
+			}
+			break
+		}
 	}
 	if err := iter.Err(); err != nil {
 		return nil, 0, fmt.Errorf("stripe: list invoices: %w", err)
 	}
+	if hasMore && total <= offset+limit && total < maxInvoiceListScan {
+		total++
+	}
 	return items, total, nil
+}
+
+// invoiceDisplayAmount picks the authoritative invoice amount in minor units so
+// unpaid (open/uncollectible/void) invoices display their billed amount instead
+// of $0 while keeping legacy paid-only fixtures backward compatible.
+func invoiceDisplayAmount(inv *stripesdk.Invoice) int64 {
+	if inv.AmountDue > 0 {
+		return inv.AmountDue
+	}
+	if inv.Total != 0 {
+		return inv.Total
+	}
+	return inv.AmountPaid
 }
 
 func (p *Provider) CreateBillingPortalSession(ctx context.Context, customerID, returnURL string) (*domain.PortalSessionResult, error) {
@@ -782,6 +832,27 @@ func (p *Provider) PreviewSubscriptionChange(ctx context.Context, customerID, su
 	}
 	if end := unixToTimePtr(current.CurrentPeriodEnd); end != nil {
 		preview.CurrentPeriodEnd = end
+	} else if trialEnd := unixToTimePtr(current.TrialEnd); trialEnd != nil {
+		preview.CurrentPeriodEnd = trialEnd
+	}
+
+	if isTrialingSubscription(current) {
+		if preview.Currency == "" {
+			preview.Currency = "usd"
+		}
+		preview.Mode = domain.ChangeModeImmediateProrated
+		preview.ImmediateCharge = false
+		preview.EffectiveAtPeriodEnd = false
+		if next := unixToTimePtr(current.TrialEnd); next != nil {
+			preview.NextBillingAt = next
+		} else {
+			preview.NextBillingAt = unixToTimePtr(current.CurrentPeriodEnd)
+		}
+		if preview.CurrentPeriodEnd == nil {
+			preview.CurrentPeriodEnd = preview.NextBillingAt
+		}
+		preview.Message = "billing for the selected plan will begin when the current trial ends"
+		return preview, nil
 	}
 
 	if in.Mode == domain.ChangeModePeriodEnd {
@@ -789,13 +860,6 @@ func (p *Provider) PreviewSubscriptionChange(ctx context.Context, customerID, su
 		preview.EffectiveAtPeriodEnd = true
 		preview.NextBillingAt = unixToTimePtr(current.CurrentPeriodEnd)
 		preview.Message = "change will take effect at the next renewal"
-		return preview, nil
-	}
-
-	if hasRemainingTrial(current) {
-		preview.ImmediateCharge = false
-		preview.NextBillingAt = unixToTimePtr(current.TrialEnd)
-		preview.Message = "billing for the selected plan will begin when the current trial ends"
 		return preview, nil
 	}
 
@@ -827,6 +891,9 @@ func (p *Provider) PreviewSubscriptionChange(ctx context.Context, customerID, su
 
 	if preview.Currency == "" && upcoming.Currency != "" {
 		preview.Currency = string(upcoming.Currency)
+	}
+	if preview.Currency == "" {
+		preview.Currency = "usd"
 	}
 	amountDue := upcoming.AmountDue
 	if amountDue < 0 {
@@ -864,10 +931,11 @@ func (p *Provider) PreviewSubscriptionChange(ctx context.Context, customerID, su
 	return preview, nil
 }
 
-// hasRemainingTrial keeps all trial plan and interval changes anchored to the
-// existing deadline instead of starting paid billing before the trial ends.
-func hasRemainingTrial(current *stripesdk.Subscription) bool {
-	return current.Status == stripesdk.SubscriptionStatusTrialing && current.TrialEnd > time.Now().Unix()
+// isTrialingSubscription identifies subscriptions Stripe still considers in a
+// trial period so plan and interval changes never send conflicting billing
+// cycle anchor or immediate-charge parameters.
+func isTrialingSubscription(current *stripesdk.Subscription) bool {
+	return current != nil && current.Status == stripesdk.SubscriptionStatusTrialing
 }
 
 // primarySubscriptionItem validates the minimum Stripe shape required by all
@@ -918,9 +986,13 @@ func (p *Provider) snapshotFromSubscription(sub *stripesdk.Subscription) *domain
 	}
 	if start := unixToTimePtr(sub.CurrentPeriodStart); start != nil {
 		snap.PeriodStart = start
+	} else if sub.Status == stripesdk.SubscriptionStatusTrialing {
+		snap.PeriodStart = unixToTimePtr(sub.TrialStart)
 	}
 	if end := unixToTimePtr(sub.CurrentPeriodEnd); end != nil {
 		snap.PeriodEnd = end
+	} else if sub.Status == stripesdk.SubscriptionStatusTrialing {
+		snap.PeriodEnd = unixToTimePtr(sub.TrialEnd)
 	}
 	if cancelAt := unixToTimePtr(sub.CancelAt); cancelAt != nil {
 		snap.CancelEffectiveAt = cancelAt
@@ -952,7 +1024,7 @@ func (p *Provider) snapshotFromSubscription(sub *stripesdk.Subscription) *domain
 			snap.PendingPayment.Currency = string(sub.LatestInvoice.Currency)
 		}
 	}
-	if sub.Schedule != nil && sub.Schedule.CurrentPhase != nil {
+	if sub.Schedule != nil && !isTerminalScheduleStatus(sub.Schedule.Status) && sub.Schedule.CurrentPhase != nil {
 		for _, phase := range sub.Schedule.Phases {
 			if phase.StartDate >= sub.Schedule.CurrentPhase.EndDate && len(phase.Items) > 0 && phase.Items[0].Price != nil {
 				plan, interval := p.cfg.PlanForPrice(phase.Items[0].Price.ID)
@@ -1001,7 +1073,7 @@ func (p *Provider) releaseCompletedSchedule(ctx context.Context, sub *stripesdk.
 		return domain.ErrPendingSubscriptionChange
 	}
 	schedule := sub.Schedule
-	if schedule == nil || schedule.ID == "" {
+	if schedule == nil || schedule.ID == "" || isTerminalScheduleStatus(schedule.Status) {
 		return nil
 	}
 	if schedule.CurrentPhase == nil || len(schedule.Phases) == 0 {
@@ -1016,6 +1088,17 @@ func (p *Provider) releaseCompletedSchedule(ctx context.Context, sub *stripesdk.
 		return fmt.Errorf("stripe: release completed schedule: %w", err)
 	}
 	return nil
+}
+
+func isTerminalScheduleStatus(status stripesdk.SubscriptionScheduleStatus) bool {
+	switch status {
+	case stripesdk.SubscriptionScheduleStatusReleased,
+		stripesdk.SubscriptionScheduleStatusCompleted,
+		stripesdk.SubscriptionScheduleStatusCanceled:
+		return true
+	default:
+		return false
+	}
 }
 
 var _ port.CheckoutSessionExpirer = (*Provider)(nil)

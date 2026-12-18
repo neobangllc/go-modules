@@ -743,6 +743,110 @@ func TestListInvoices(t *testing.T) {
 	}
 }
 
+func TestListInvoices_UnpaidAmountAndHostedURLAndJSONTags(t *testing.T) {
+	p := stripeMock(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("limit") != "100" {
+			t.Errorf("limit query = %q, want 100", r.URL.Query().Get("limit"))
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"object": "list",
+			"has_more": false,
+			"data": [
+				{
+					"id": "in_unpaid",
+					"object": "invoice",
+					"amount_paid": 0,
+					"amount_due": 14900,
+					"amount_remaining": 14900,
+					"total": 14900,
+					"status": "open",
+					"created": 1702000000,
+					"invoice_pdf": "https://invoice.stripe.com/i/acct_test/unpaid.pdf",
+					"hosted_invoice_url": "https://invoice.stripe.com/i/acct_test/pay_unpaid"
+				},
+				{
+					"id": "in_paid",
+					"object": "invoice",
+					"amount_paid": 4900,
+					"amount_due": 4900,
+					"amount_remaining": 0,
+					"total": 4900,
+					"status": "paid",
+					"created": 1700000000,
+					"invoice_pdf": "https://invoice.stripe.com/i/acct_test/paid.pdf",
+					"hosted_invoice_url": "https://invoice.stripe.com/i/acct_test/view_paid"
+				}
+			]
+		}`))
+	})
+
+	items, total, err := p.ListInvoices(context.Background(), "cus_unpaid", 1, 10)
+	if err != nil {
+		t.Fatalf("ListInvoices: %v", err)
+	}
+	if total != 2 || len(items) != 2 {
+		t.Fatalf("total=%d len=%d, want 2", total, len(items))
+	}
+	unpaid := items[0]
+	if unpaid.ID != "in_unpaid" || unpaid.AmountUSD != 149 || unpaid.AmountPaid != 0 || unpaid.AmountRemaining != 14900 || unpaid.HostedInvoiceURL != "https://invoice.stripe.com/i/acct_test/pay_unpaid" {
+		t.Fatalf("unpaid invoice = %+v", unpaid)
+	}
+	paid := items[1]
+	if paid.ID != "in_paid" || paid.AmountUSD != 49 || paid.AmountPaid != 4900 || paid.AmountRemaining != 0 || paid.HostedInvoiceURL != "https://invoice.stripe.com/i/acct_test/view_paid" {
+		t.Fatalf("paid invoice = %+v", paid)
+	}
+
+	raw, err := json.Marshal(unpaid)
+	if err != nil {
+		t.Fatalf("marshal invoice: %v", err)
+	}
+	var wire map[string]any
+	if err := json.Unmarshal(raw, &wire); err != nil {
+		t.Fatalf("unmarshal invoice: %v", err)
+	}
+	for _, key := range []string{"ID", "AmountUSD", "AmountPaid", "AmountRemaining", "Status", "Period", "PDFURL", "HostedInvoiceURL", "CreatedAt"} {
+		if _, ok := wire[key]; !ok {
+			t.Fatalf("missing expected JSON key %q in %s", key, string(raw))
+		}
+	}
+}
+
+func TestListInvoices_BoundedLimitDoesNotPaginateUnboundedly(t *testing.T) {
+	var requests int
+	p := stripeMock(t, func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		if r.URL.Query().Get("limit") != "100" {
+			t.Errorf("limit query = %q, want 100", r.URL.Query().Get("limit"))
+		}
+		var b strings.Builder
+		b.WriteString(`{"object":"list","has_more":true,"data":[`)
+		for i := 0; i < 100; i++ {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			fmt.Fprintf(&b, `{"id":"in_%03d","object":"invoice","amount_due":1900,"amount_paid":1900,"status":"paid","created":%d}`, i, 1700000000+i)
+		}
+		b.WriteString(`]}`)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(b.String()))
+	})
+
+	items, total, err := p.ListInvoices(context.Background(), "cus_many", 1, 10)
+	if err != nil {
+		t.Fatalf("ListInvoices: %v", err)
+	}
+	if requests != 1 {
+		t.Fatalf("stripe requests = %d, want 1 (must not unboundedly paginate)", requests)
+	}
+	if len(items) != 10 {
+		t.Fatalf("len(items) = %d, want 10", len(items))
+	}
+	if total < 100 {
+		t.Fatalf("total = %d, want >= 100", total)
+	}
+}
+
 func TestReactivateSubscription(t *testing.T) {
 	for _, periodEnd := range []bool{true, false} {
 		t.Run(fmt.Sprint(periodEnd), func(t *testing.T) {

@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/http"
 	"testing"
 	"time"
 
@@ -924,5 +925,181 @@ func TestVerifyAndParseWebhook_UnhandledEventReturnsZeroEnvelopes(t *testing.T) 
 	}
 	if res.ProviderEventID != "evt_other" {
 		t.Errorf("event id = %q, want evt_other", res.ProviderEventID)
+	}
+}
+
+func TestVerifyAndParseWebhook_CheckoutCompleted_FetchesFullSubscription(t *testing.T) {
+	const periodStart int64 = 1765000000
+	const periodEnd int64 = 1767592000
+	var getCalls int
+	p := stripeMock(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodGet && r.URL.Path == "/v1/subscriptions/sub_full" {
+			getCalls++
+			fmt.Fprintf(w, `{
+				"id":"sub_full",
+				"customer":"cus_full",
+				"status":"active",
+				"cancel_at_period_end":false,
+				"current_period_start":%d,
+				"current_period_end":%d,
+				"items":{"data":[{"id":"si_1","price":{"id":"price_pro_m","product":"prod_pro","recurring":{"interval":"month"}}}]}
+			}`, periodStart, periodEnd)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	})
+	p.cfg.WebhookSecret = testWebhookSecret
+
+	payload := []byte(`{
+		"id": "evt_checkout_sub_full",
+		"type": "checkout.session.completed",
+		"created": 1765000003,
+		"data": {
+			"object": {
+				"id": "cs_full",
+				"mode": "subscription",
+				"payment_status": "paid",
+				"customer": "cus_full",
+				"subscription": "sub_full",
+				"client_reference_id": "user_full",
+				"metadata": {
+					"user_id": "user_full",
+					"product_type": "subscription",
+					"plan": "pro",
+					"interval": "monthly",
+					"price_id": "price_pro_m"
+				}
+			}
+		}
+	}`)
+	res, err := p.VerifyAndParseWebhookContext(t.Context(), payload, signTestPayload(t, payload, testWebhookSecret))
+	if err != nil {
+		t.Fatalf("VerifyAndParseWebhookContext: %v", err)
+	}
+	if getCalls != 1 {
+		t.Fatalf("GetSubscription calls = %d, want 1", getCalls)
+	}
+	if len(res.Envelopes) != 1 {
+		t.Fatalf("envelopes = %d, want 1", len(res.Envelopes))
+	}
+	activated := res.Envelopes[0].Payload.(event.SubscriptionActivated)
+	snap := activated.Snapshot
+	if snap.ProductType != domain.ProductSubscription || snap.Plan != domain.PlanPro || snap.Interval != domain.IntervalMonthly || snap.Status != domain.StatusActive {
+		t.Fatalf("snapshot = %+v", snap)
+	}
+	if snap.PeriodStart == nil || snap.PeriodStart.Unix() != periodStart {
+		t.Fatalf("period_start = %v, want %d", snap.PeriodStart, periodStart)
+	}
+	if snap.PeriodEnd == nil || snap.PeriodEnd.Unix() != periodEnd {
+		t.Fatalf("period_end = %v, want %d", snap.PeriodEnd, periodEnd)
+	}
+	if snap.ProviderProductID != "prod_pro" {
+		t.Fatalf("product_id = %q, want prod_pro", snap.ProviderProductID)
+	}
+}
+
+func TestVerifyAndParseWebhook_CheckoutCompleted_FallsBackWhenGetSubscriptionFails(t *testing.T) {
+	p := stripeMock(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"error":{"message":"temporary stripe outage","type":"api_error"}}`))
+	})
+	p.cfg.WebhookSecret = testWebhookSecret
+
+	payload := []byte(`{
+		"id": "evt_checkout_sub_fallback",
+		"type": "checkout.session.completed",
+		"created": 1765000003,
+		"data": {
+			"object": {
+				"id": "cs_fallback",
+				"mode": "subscription",
+				"payment_status": "paid",
+				"customer": "cus_fallback",
+				"subscription": "sub_fallback",
+				"client_reference_id": "user_fallback",
+				"metadata": {
+					"user_id": "user_fallback",
+					"product_type": "subscription",
+					"plan": "pro",
+					"interval": "monthly",
+					"price_id": "price_pro_m"
+				}
+			}
+		}
+	}`)
+	res, err := p.VerifyAndParseWebhookContext(t.Context(), payload, signTestPayload(t, payload, testWebhookSecret))
+	if err != nil {
+		t.Fatalf("VerifyAndParseWebhookContext should fall back cleanly: %v", err)
+	}
+	if len(res.Envelopes) != 1 || res.Envelopes[0].Kind != event.KindSubscriptionActivated {
+		t.Fatalf("envelopes = %+v", res.Envelopes)
+	}
+	snap := res.Envelopes[0].Payload.(event.SubscriptionActivated).Snapshot
+	if snap.ProviderSubscriptionID != "sub_fallback" || snap.Plan != domain.PlanPro || snap.Status != domain.StatusActive {
+		t.Fatalf("fallback snapshot = %+v", snap)
+	}
+}
+
+func TestVerifyAndParseWebhook_CheckoutCompleted_UsesExpandedSubscription(t *testing.T) {
+	const periodStart int64 = 1765000000
+	const periodEnd int64 = 1767592000
+	p := newWebhookTestProvider()
+	payload := []byte(fmt.Sprintf(`{
+		"id": "evt_checkout_sub_expanded",
+		"type": "checkout.session.completed",
+		"created": 1765000003,
+		"data": {
+			"object": {
+				"id": "cs_expanded",
+				"mode": "subscription",
+				"payment_status": "paid",
+				"customer": "cus_expanded",
+				"subscription": {
+					"id": "sub_expanded",
+					"customer": "cus_expanded",
+					"status": "active",
+					"current_period_start": %d,
+					"current_period_end": %d,
+					"items": {"data": [{"price": {"id": "price_pro_m", "product": "prod_pro"}}]}
+				},
+				"client_reference_id": "user_expanded",
+				"metadata": {
+					"user_id": "user_expanded",
+					"product_type": "subscription",
+					"plan": "pro",
+					"interval": "monthly",
+					"price_id": "price_pro_m"
+				}
+			}
+		}
+	}`, periodStart, periodEnd))
+	res, err := p.VerifyAndParseWebhookContext(t.Context(), payload, signTestPayload(t, payload, testWebhookSecret))
+	if err != nil {
+		t.Fatalf("VerifyAndParseWebhookContext: %v", err)
+	}
+	snap := res.Envelopes[0].Payload.(event.SubscriptionActivated).Snapshot
+	if snap.PeriodStart == nil || snap.PeriodStart.Unix() != periodStart || snap.PeriodEnd == nil || snap.PeriodEnd.Unix() != periodEnd {
+		t.Fatalf("expanded snapshot periods missing: %+v", snap)
+	}
+}
+
+func TestSnapshotFromMap_TrialingFallsBackToTrialPeriod(t *testing.T) {
+	p := newWebhookTestProvider()
+	const trialStart int64 = 1765000000
+	const trialEnd int64 = 1765259200
+	snap := p.snapshotFromMap(map[string]any{
+		"id":          "sub_trial_only",
+		"customer":    "cus_trial",
+		"status":      "trialing",
+		"trial_start": float64(trialStart),
+		"trial_end":   float64(trialEnd),
+		"items":       map[string]any{"data": []any{map[string]any{"price": map[string]any{"id": "price_pro_m"}}}},
+	})
+	if snap.PeriodStart == nil || snap.PeriodStart.Unix() != trialStart {
+		t.Fatalf("PeriodStart = %v, want %d", snap.PeriodStart, trialStart)
+	}
+	if snap.PeriodEnd == nil || snap.PeriodEnd.Unix() != trialEnd {
+		t.Fatalf("PeriodEnd = %v, want %d", snap.PeriodEnd, trialEnd)
 	}
 }

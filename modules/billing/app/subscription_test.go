@@ -556,3 +556,39 @@ func TestTrialPlanChangesPreserveCycle(t *testing.T) {
 		}
 	}
 }
+
+func TestChangeRejectsEndedSubscriptionAndLifetimePlan(t *testing.T) {
+	prov := newMockProvider()
+	prov.subSnapshot = &domain.SubscriptionSnapshot{
+		ProviderSubscriptionID: "sub_canceled",
+		Plan:                   domain.PlanPro,
+		Interval:               domain.IntervalMonthly,
+		Status:                 domain.StatusCanceled,
+	}
+	store := newMockCustomerStore(port.Customer{
+		UserID:                 "u1",
+		ProviderCustomerID:     "cus_1",
+		ProviderSubscriptionID: "sub_canceled",
+	})
+	service := NewSubscriptionService(prov, store, newMockBus())
+
+	if _, err := service.Change(t.Context(), "u1", domain.SubscriptionChangeInput{
+		Plan: domain.PlanPremium, Interval: domain.IntervalMonthly,
+	}); !errors.Is(err, domain.ErrNoActiveSubscription) {
+		t.Fatalf("ended subscription Change err = %v, want ErrNoActiveSubscription", err)
+	}
+	if prov.changeCalls != 0 {
+		t.Fatalf("changeCalls = %d, want 0", prov.changeCalls)
+	}
+
+	if _, err := service.Change(t.Context(), "u1", domain.SubscriptionChangeInput{
+		Plan: domain.PlanLifetime, Interval: domain.IntervalYearly,
+	}); !errors.Is(err, domain.ErrInvalidInput) {
+		t.Fatalf("lifetime Change err = %v, want ErrInvalidInput", err)
+	}
+	if _, err := service.PreviewChange(t.Context(), "u1", domain.SubscriptionPreviewInput{
+		Plan: domain.PlanLifetime, Interval: domain.IntervalYearly,
+	}); !errors.Is(err, domain.ErrInvalidInput) {
+		t.Fatalf("lifetime PreviewChange err = %v, want ErrInvalidInput", err)
+	}
+}
