@@ -56,12 +56,19 @@ func (r *UserResolver) Resolve(ctx context.Context, h port.UserHint) (string, er
 
 	if email := strings.TrimSpace(h.Email); email != "" {
 		if r.accounts == nil {
-			return "", gorm.ErrRecordNotFound
+			return "", domain.ErrAccountNotFound
 		}
-		return r.accounts.FindUserIDByEmail(ctx, email)
+		userID, err := r.accounts.FindUserIDByEmail(ctx, email)
+		if err != nil {
+			if isAccountNotFound(err) {
+				return "", domain.ErrAccountNotFound
+			}
+			return "", err
+		}
+		return userID, nil
 	}
 
-	return "", gorm.ErrRecordNotFound
+	return "", domain.ErrAccountNotFound
 }
 
 var _ port.UserResolver = (*UserResolver)(nil)

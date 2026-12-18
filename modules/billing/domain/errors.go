@@ -11,6 +11,7 @@ var (
 	ErrPriceConfiguration           = errors.New("billing: configured price cannot be used for this purchase")
 	ErrInvalidPriceID               = errors.New("billing: invalid price id")
 	ErrInvalidCancelMode            = errors.New("billing: invalid cancel mode")
+	ErrAccountNotFound              = errors.New("billing: account not found")
 	ErrNoBillingCustomer            = errors.New("billing: no billing customer")
 	ErrNoActiveSubscription         = errors.New("billing: no active subscription")
 	ErrNoSubscriptionToReactive     = errors.New("billing: no subscription to reactivate")

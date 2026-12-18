@@ -2,6 +2,8 @@ package repo
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -503,4 +505,100 @@ func TestUserResolverUsesBillingTablesThenEmailFallback(t *testing.T) {
 	if userID != "u-resolve" {
 		t.Fatalf("email user_id = %q, want u-resolve", userID)
 	}
+}
+
+type accountLookupErrStub struct {
+	findAccountErr error
+	findEmailErr   error
+}
+
+func (s accountLookupErrStub) FindBillingAccount(_ context.Context, _ string) (billingport.Account, error) {
+	return billingport.Account{}, s.findAccountErr
+}
+
+func (s accountLookupErrStub) FindUserIDByEmail(_ context.Context, _ string) (string, error) {
+	return "", s.findEmailErr
+}
+
+func TestCustomerStoreLoadCustomerMapsAccountNotFound(t *testing.T) {
+	ctx := context.Background()
+	cases := []struct {
+		name string
+		err  error
+	}{
+		{name: "gorm record not found", err: gorm.ErrRecordNotFound},
+		{name: "wrapped gorm record not found", err: fmt.Errorf("load host user: %w", gorm.ErrRecordNotFound)},
+		{name: "sql no rows", err: sql.ErrNoRows},
+		{name: "wrapped sql no rows", err: fmt.Errorf("select user: %w", sql.ErrNoRows)},
+		{name: "domain account not found", err: billingdomain.ErrAccountNotFound},
+		{name: "wrapped domain account not found", err: fmt.Errorf("private lookup context: %w", billingdomain.ErrAccountNotFound)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := NewCustomerStore(nil, accountLookupErrStub{findAccountErr: tc.err})
+			_, err := store.LoadCustomer(ctx, "u-missing")
+			if !errors.Is(err, billingdomain.ErrAccountNotFound) {
+				t.Fatalf("LoadCustomer err = %v, want %v", err, billingdomain.ErrAccountNotFound)
+			}
+			if err.Error() != billingdomain.ErrAccountNotFound.Error() {
+				t.Fatalf("LoadCustomer err text = %q, want %q", err.Error(), billingdomain.ErrAccountNotFound.Error())
+			}
+		})
+	}
+
+	dbErr := errors.New("db connection refused")
+	store := NewCustomerStore(nil, accountLookupErrStub{findAccountErr: dbErr})
+	_, err := store.LoadCustomer(ctx, "u-missing")
+	if !errors.Is(err, dbErr) {
+		t.Fatalf("LoadCustomer unexpected err = %v, want %v", err, dbErr)
+	}
+	if errors.Is(err, billingdomain.ErrAccountNotFound) {
+		t.Fatalf("unexpected error must not map to ErrAccountNotFound: %v", err)
+	}
+}
+
+func TestUserResolverResolveMapsAccountNotFound(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{name: "gorm record not found", err: gorm.ErrRecordNotFound},
+		{name: "wrapped gorm record not found", err: fmt.Errorf("find user by email: %w", gorm.ErrRecordNotFound)},
+		{name: "sql no rows", err: sql.ErrNoRows},
+		{name: "domain account not found", err: billingdomain.ErrAccountNotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resolver := NewUserResolver(nil, accountLookupErrStub{findEmailErr: tc.err})
+			_, err := resolver.Resolve(ctx, billingport.UserHint{Email: "missing@example.com"})
+			if !errors.Is(err, billingdomain.ErrAccountNotFound) {
+				t.Fatalf("Resolve err = %v, want %v", err, billingdomain.ErrAccountNotFound)
+			}
+		})
+	}
+
+	t.Run("nil accounts with email hint", func(t *testing.T) {
+		resolver := NewUserResolver(nil, nil)
+		_, err := resolver.Resolve(ctx, billingport.UserHint{Email: "missing@example.com"})
+		if !errors.Is(err, billingdomain.ErrAccountNotFound) {
+			t.Fatalf("Resolve err = %v, want %v", err, billingdomain.ErrAccountNotFound)
+		}
+	})
+
+	t.Run("empty hint", func(t *testing.T) {
+		resolver := NewUserResolver(nil, nil)
+		_, err := resolver.Resolve(ctx, billingport.UserHint{})
+		if !errors.Is(err, billingdomain.ErrAccountNotFound) {
+			t.Fatalf("Resolve err = %v, want %v", err, billingdomain.ErrAccountNotFound)
+		}
+	})
+
+	t.Run("unexpected lookup error preserved", func(t *testing.T) {
+		dbErr := errors.New("db timeout")
+		resolver := NewUserResolver(nil, accountLookupErrStub{findEmailErr: dbErr})
+		_, err := resolver.Resolve(ctx, billingport.UserHint{Email: "missing@example.com"})
+		if !errors.Is(err, dbErr) || errors.Is(err, billingdomain.ErrAccountNotFound) {
+			t.Fatalf("Resolve err = %v, want %v", err, dbErr)
+		}
+	})
 }

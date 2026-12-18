@@ -7,6 +7,17 @@ top-level [VERSIONING.md](../../VERSIONING.md).
 
 ## [Unreleased]
 
+### Added
+
+- `domain.ErrAccountNotFound` for missing host accounts returned by `port.AccountLookup`.
+
+### Fixed
+
+- Map missing host accounts (`gorm.ErrRecordNotFound`, `sql.ErrNoRows`, or
+  `domain.ErrAccountNotFound`) from `CustomerStore.LoadCustomer` and
+  `UserResolver.Resolve` to `domain.ErrAccountNotFound`, and respond with
+  HTTP 401 Unauthorized instead of HTTP 500 on authenticated billing endpoints.
+
 ## [v0.3.1] — 2026-11-30
 
 ### Fixed
