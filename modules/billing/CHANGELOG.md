@@ -11,6 +11,17 @@ top-level [VERSIONING.md](../../VERSIONING.md).
 
 - `domain.ErrAccountNotFound` for missing host accounts returned by `port.AccountLookup`.
 
+### Changed
+
+- Reset the billing cycle immediately (`ChangeModeImmediateResetCycle`,
+  `billing_cycle_anchor=now`) for same-interval tier upgrades (monthly → monthly
+  and yearly → yearly), unifying all paid subscription upgrades. Unused time on
+  the previous plan is credited against the new cycle invoice, while trial plan
+  changes, downgrades, and yearly → monthly switches keep their existing behavior.
+- Clamp negative upcoming-invoice `amount_due` previews to `0` (with
+  `immediate_charge=false`) when unused-time proration credit exceeds the new
+  invoice amount.
+
 ### Fixed
 
 - Map missing host accounts (`gorm.ErrRecordNotFound`, `sql.ErrNoRows`, or

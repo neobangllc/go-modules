@@ -187,14 +187,18 @@ func (handlerTestProvider) CreateBillingPortalSession(ctx context.Context, provi
 	return &domain.PortalSessionResult{URL: "https://billing.stripe.test/session_123"}, nil
 }
 func (handlerTestProvider) PreviewSubscriptionChange(ctx context.Context, providerCustomerID, providerSubscriptionID string, in domain.SubscriptionPreviewInput) (*domain.SubscriptionPreview, error) {
+	mode := in.Mode
+	if mode == "" {
+		mode = domain.ChangeModeImmediateResetCycle
+	}
 	return &domain.SubscriptionPreview{
 		Currency:             "usd",
 		AmountDueNow:         30,
 		TargetPlan:           in.Plan,
 		TargetInterval:       in.Interval,
-		Mode:                 domain.ChangeModeImmediateProrated,
-		ImmediateCharge:      true,
-		EffectiveAtPeriodEnd: false,
+		Mode:                 mode,
+		ImmediateCharge:      mode != domain.ChangeModePeriodEnd,
+		EffectiveAtPeriodEnd: mode == domain.ChangeModePeriodEnd,
 		Message:              "preview ready",
 	}, nil
 }
@@ -400,6 +404,95 @@ func TestPreviewSubscriptionChangeHandler(t *testing.T) {
 
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d body=%s", w.Code, w.Body.String())
+	}
+}
+
+type snapshotHandlerTestProvider struct {
+	handlerTestProvider
+	current domain.SubscriptionSnapshot
+}
+
+func (p snapshotHandlerTestProvider) GetSubscription(_ context.Context, _ string) (*domain.SubscriptionSnapshot, error) {
+	snap := p.current
+	return &snap, nil
+}
+
+func TestSubscriptionPreviewAndChangeModeConsistency(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	cases := []struct {
+		name     string
+		current  domain.SubscriptionSnapshot
+		body     string
+		wantMode domain.SubscriptionChangeMode
+	}{
+		{
+			name:     "monthly_upgrade_resets_cycle",
+			current:  domain.SubscriptionSnapshot{ProviderSubscriptionID: "sub_x", Plan: domain.PlanStarter, Interval: domain.IntervalMonthly, Status: domain.StatusActive},
+			body:     `{"plan":"pro","interval":"monthly"}`,
+			wantMode: domain.ChangeModeImmediateResetCycle,
+		},
+		{
+			name:     "yearly_upgrade_resets_cycle",
+			current:  domain.SubscriptionSnapshot{ProviderSubscriptionID: "sub_x", Plan: domain.PlanPro, Interval: domain.IntervalYearly, Status: domain.StatusActive},
+			body:     `{"plan":"premium","interval":"yearly"}`,
+			wantMode: domain.ChangeModeImmediateResetCycle,
+		},
+		{
+			name:     "downgrade_waits_for_period_end",
+			current:  domain.SubscriptionSnapshot{ProviderSubscriptionID: "sub_x", Plan: domain.PlanPremium, Interval: domain.IntervalMonthly, Status: domain.StatusActive},
+			body:     `{"plan":"pro","interval":"monthly"}`,
+			wantMode: domain.ChangeModePeriodEnd,
+		},
+		{
+			name:     "yearly_to_monthly_waits_for_period_end",
+			current:  domain.SubscriptionSnapshot{ProviderSubscriptionID: "sub_x", Plan: domain.PlanPro, Interval: domain.IntervalYearly, Status: domain.StatusActive},
+			body:     `{"plan":"pro","interval":"monthly"}`,
+			wantMode: domain.ChangeModePeriodEnd,
+		},
+		{
+			name:     "trial_upgrade_preserves_trial_cycle",
+			current:  domain.SubscriptionSnapshot{ProviderSubscriptionID: "sub_x", Plan: domain.PlanStarter, Interval: domain.IntervalMonthly, Status: domain.StatusTrialing},
+			body:     `{"plan":"premium","interval":"yearly"}`,
+			wantMode: domain.ChangeModeImmediateProrated,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			subscription := app.NewSubscriptionService(
+				snapshotHandlerTestProvider{current: tc.current},
+				handlerTestCustomerStore{customer: port.Customer{
+					UserID:                 "u1",
+					ProviderCustomerID:     "cus_x",
+					ProviderSubscriptionID: "sub_x",
+				}},
+				handlerTestBus{},
+			)
+			handler := NewHandler(Deps{
+				Subscription: subscription,
+				GetUserID:    func(*gin.Context) (string, bool) { return "u1", true },
+			})
+
+			wantFragment := `"change_mode":"` + string(tc.wantMode) + `"`
+
+			wPreview := httptest.NewRecorder()
+			cPreview, _ := gin.CreateTestContext(wPreview)
+			cPreview.Request = httptest.NewRequest(http.MethodPost, "/stripe/subscription/preview", strings.NewReader(tc.body))
+			cPreview.Request.Header.Set("Content-Type", "application/json")
+			handler.PreviewSubscriptionChange(cPreview)
+			if wPreview.Code != http.StatusOK || !strings.Contains(wPreview.Body.String(), wantFragment) {
+				t.Fatalf("preview: status=%d body=%s, want %s", wPreview.Code, wPreview.Body.String(), wantFragment)
+			}
+
+			wChange := httptest.NewRecorder()
+			cChange, _ := gin.CreateTestContext(wChange)
+			cChange.Request = httptest.NewRequest(http.MethodPost, "/stripe/subscription/change", strings.NewReader(tc.body))
+			cChange.Request.Header.Set("Content-Type", "application/json")
+			handler.ChangeSubscription(cChange)
+			if wChange.Code != http.StatusOK || !strings.Contains(wChange.Body.String(), wantFragment) {
+				t.Fatalf("change: status=%d body=%s, want %s", wChange.Code, wChange.Body.String(), wantFragment)
+			}
+		})
 	}
 }
 
