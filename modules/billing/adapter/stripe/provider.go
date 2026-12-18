@@ -994,6 +994,9 @@ func (p *Provider) snapshotFromSubscription(sub *stripesdk.Subscription) *domain
 	} else if sub.Status == stripesdk.SubscriptionStatusTrialing {
 		snap.PeriodEnd = unixToTimePtr(sub.TrialEnd)
 	}
+	if trialEnd := unixToTimePtr(sub.TrialEnd); trialEnd != nil {
+		snap.TrialEnd = trialEnd
+	}
 	if cancelAt := unixToTimePtr(sub.CancelAt); cancelAt != nil {
 		snap.CancelEffectiveAt = cancelAt
 	} else if sub.CancelAtPeriodEnd && snap.PeriodEnd != nil {
@@ -1055,8 +1058,247 @@ func (p *Provider) CancelScheduledChange(ctx context.Context, subID string) erro
 	return nil
 }
 
-// Compile-time check that Provider satisfies port.Provider.
+// EndTrialNow ends a trialing subscription immediately, clears any pending
+// cancellation scheduled during the trial, and attempts immediate invoicing.
+func (p *Provider) EndTrialNow(ctx context.Context, subID string) (*domain.EndTrialResult, error) {
+	if !p.cfg.Enabled {
+		return nil, domain.ErrProviderDisabled
+	}
+	subID = strings.TrimSpace(subID)
+	if subID == "" {
+		return nil, fmt.Errorf("%w: subscription_id required", domain.ErrInvalidInput)
+	}
+
+	readParams := &stripesdk.SubscriptionParams{Params: stripesdk.Params{Context: ctx}}
+	readParams.AddExpand("schedule")
+	current, err := subscription.Get(subID, readParams)
+	if err != nil {
+		return nil, fmt.Errorf("stripe: get current subscription: %w", err)
+	}
+	if !isTrialingSubscription(current) {
+		return nil, domain.ErrSubscriptionNotTrialing
+	}
+	if err := p.releaseCompletedSchedule(ctx, current); err != nil {
+		return nil, err
+	}
+
+	params := &stripesdk.SubscriptionParams{
+		TrialEndNow:     stripesdk.Bool(true),
+		PaymentBehavior: stripesdk.String("allow_incomplete"),
+	}
+	// Clear pending cancellation if the user scheduled cancel while trialing.
+	// Stripe rejects sending cancel_at_period_end and cancel_at together.
+	if current.CancelAtPeriodEnd {
+		params.CancelAtPeriodEnd = stripesdk.Bool(false)
+	} else if current.CancelAt > 0 {
+		params.AddExtra("cancel_at", "")
+	}
+	params.AddExpand("latest_invoice")
+	params.AddExpand("latest_invoice.payment_intent")
+	params.SetIdempotencyKey(stableIdempotencyKey("end-trial", subID, strconv.FormatInt(current.TrialEnd, 10)))
+	params.Context = ctx
+
+	updated, err := subscription.Update(subID, params)
+	if err != nil {
+		return nil, fmt.Errorf("stripe: end trial: %w", err)
+	}
+	if updated == nil {
+		return nil, fmt.Errorf("%w: stripe returned an empty updated subscription", domain.ErrInvalidInput)
+	}
+
+	snap := p.snapshotFromSubscription(updated)
+	snap.ProductType = domain.ProductSubscription
+	if updated.LatestInvoice != nil && updated.LatestInvoice.Lines != nil {
+		if snap.PeriodStart == nil || snap.PeriodEnd == nil {
+			if start, end := recurringLinePeriod(updated.LatestInvoice.Lines.Data, "", ""); end != nil {
+				if snap.PeriodStart == nil {
+					snap.PeriodStart = start
+				}
+				if snap.PeriodEnd == nil {
+					snap.PeriodEnd = end
+				}
+			}
+		}
+	}
+
+	paymentStatus := classifyEndTrialPayment(updated)
+	if paymentStatus != domain.EndTrialPaymentPaid && snap.Status == domain.StatusActive {
+		// Never report an unpaid subscription as active.
+		snap.Status = domain.StatusPastDue
+	}
+
+	res := &domain.EndTrialResult{
+		ProviderSubscriptionID: updated.ID,
+		Snapshot:               *snap,
+		PaymentStatus:          paymentStatus,
+		Currency:               strings.ToLower(strings.TrimSpace(string(updated.Currency))),
+	}
+	if inv := updated.LatestInvoice; inv != nil {
+		res.InvoiceID = inv.ID
+		res.InvoiceStatus = string(inv.Status)
+		res.HostedInvoiceURL = inv.HostedInvoiceURL
+		res.AmountPaid = inv.AmountPaid
+		res.AmountDue = inv.AmountDue
+		if inv.Currency != "" {
+			res.Currency = strings.ToLower(strings.TrimSpace(string(inv.Currency)))
+		}
+	}
+	if res.Currency == "" {
+		res.Currency = "usd"
+	}
+
+	slog.InfoContext(
+		ctx,
+		"stripe: trial ended early",
+		"subscription_id", subID,
+		"status", res.Snapshot.Status,
+		"payment_status", res.PaymentStatus,
+		"invoice_id", res.InvoiceID,
+	)
+	return res, nil
+}
+
+// PreviewEndTrial previews the immediate invoice and next billing date when
+// ending a trialing subscription now.
+func (p *Provider) PreviewEndTrial(ctx context.Context, customerID, subID string) (*domain.EndTrialPreview, error) {
+	if !p.cfg.Enabled {
+		return nil, domain.ErrProviderDisabled
+	}
+	subID = strings.TrimSpace(subID)
+	if subID == "" {
+		return nil, fmt.Errorf("%w: subscription_id required", domain.ErrInvalidInput)
+	}
+
+	current, err := subscription.Get(subID, &stripesdk.SubscriptionParams{Params: stripesdk.Params{Context: ctx}})
+	if err != nil {
+		return nil, fmt.Errorf("stripe: get current subscription: %w", err)
+	}
+	if !isTrialingSubscription(current) {
+		return nil, domain.ErrSubscriptionNotTrialing
+	}
+
+	customerID = strings.TrimSpace(customerID)
+	if customerID == "" && current.Customer != nil {
+		customerID = strings.TrimSpace(current.Customer.ID)
+	}
+
+	snap := p.snapshotFromSubscription(current)
+	var itemID, priceID string
+	if item, err := primarySubscriptionItem(current); err == nil {
+		itemID = item.ID
+		if item.Price != nil {
+			priceID = item.Price.ID
+		}
+	}
+
+	params := &stripesdk.InvoiceUpcomingParams{
+		Subscription:            stripesdk.String(subID),
+		SubscriptionTrialEndNow: stripesdk.Bool(true),
+	}
+	if customerID != "" {
+		params.Customer = stripesdk.String(customerID)
+	}
+	if current.CancelAtPeriodEnd {
+		params.SubscriptionCancelAtPeriodEnd = stripesdk.Bool(false)
+	} else if current.CancelAt > 0 {
+		params.AddExtra("subscription_cancel_at", "")
+	}
+	params.Context = ctx
+
+	upcoming, err := invoice.Upcoming(params)
+	if err != nil {
+		return nil, fmt.Errorf("stripe: preview end trial: %w", err)
+	}
+	if upcoming == nil {
+		return nil, fmt.Errorf("%w: stripe returned an empty invoice preview", domain.ErrInvalidInput)
+	}
+
+	currency := strings.ToLower(strings.TrimSpace(string(upcoming.Currency)))
+	if currency == "" {
+		currency = strings.ToLower(strings.TrimSpace(string(current.Currency)))
+	}
+	if currency == "" {
+		currency = "usd"
+	}
+	amountDue := upcoming.AmountDue
+	if amountDue < 0 {
+		amountDue = 0
+	}
+
+	currentTrialEnd := unixToTimePtr(current.TrialEnd)
+	if currentTrialEnd == nil {
+		currentTrialEnd = unixToTimePtr(current.CurrentPeriodEnd)
+	}
+
+	var nextBillingAt *time.Time
+	if upcoming.Lines != nil {
+		_, nextBillingAt = recurringLinePeriod(upcoming.Lines.Data, itemID, priceID)
+	}
+	if nextBillingAt == nil && upcoming.PeriodEnd > upcoming.PeriodStart {
+		nextBillingAt = unixToTimePtr(upcoming.PeriodEnd)
+	}
+
+	return &domain.EndTrialPreview{
+		Plan:            snap.Plan,
+		Interval:        snap.Interval,
+		Currency:        currency,
+		AmountDue:       amountDue,
+		CurrentTrialEnd: currentTrialEnd,
+		NextBillingAt:   nextBillingAt,
+		PeriodEnd:       nextBillingAt,
+		Message:         "ending the trial now will charge the subscription immediately and start the paid billing period",
+	}, nil
+}
+
+func classifyEndTrialPayment(sub *stripesdk.Subscription) domain.EndTrialPaymentStatus {
+	var (
+		inv      *stripesdk.Invoice
+		piStatus stripesdk.PaymentIntentStatus
+	)
+	if sub != nil && sub.LatestInvoice != nil {
+		inv = sub.LatestInvoice
+		if inv.PaymentIntent != nil {
+			piStatus = inv.PaymentIntent.Status
+		}
+	}
+	if piStatus == stripesdk.PaymentIntentStatusRequiresAction {
+		return domain.EndTrialPaymentRequiresAction
+	}
+	if sub != nil && sub.Status == stripesdk.SubscriptionStatusActive {
+		if inv == nil || inv.Status == stripesdk.InvoiceStatusPaid {
+			return domain.EndTrialPaymentPaid
+		}
+		if inv.Status != stripesdk.InvoiceStatusOpen && inv.Status != stripesdk.InvoiceStatusUncollectible && inv.AmountRemaining == 0 {
+			return domain.EndTrialPaymentPaid
+		}
+	}
+	return domain.EndTrialPaymentFailed
+}
+
+func recurringLinePeriod(lines []*stripesdk.InvoiceLineItem, itemID, priceID string) (*time.Time, *time.Time) {
+	var fallbackStart, fallbackEnd *time.Time
+	for _, line := range lines {
+		if line == nil || line.Proration || line.Period == nil || line.Period.End <= 0 {
+			continue
+		}
+		start := unixToTimePtr(line.Period.Start)
+		end := unixToTimePtr(line.Period.End)
+		if fallbackEnd == nil {
+			fallbackStart, fallbackEnd = start, end
+		}
+		if itemID != "" && line.SubscriptionItem != nil && line.SubscriptionItem.ID == itemID {
+			return start, end
+		}
+		if priceID != "" && line.Price != nil && line.Price.ID == priceID {
+			return start, end
+		}
+	}
+	return fallbackStart, fallbackEnd
+}
+
+// Compile-time check that Provider satisfies port.Provider and optional capabilities.
 var _ port.Provider = (*Provider)(nil)
+var _ port.TrialEnder = (*Provider)(nil)
 
 func unixToTimePtr(ts int64) *time.Time {
 	if ts <= 0 {

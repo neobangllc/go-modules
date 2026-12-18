@@ -396,6 +396,69 @@ test("preview/change subscription and billing portal hit the new billing endpoin
   assert.equal(portal.url, "https://billing.stripe.test/session_123");
 });
 
+test("endTrial and previewEndTrial call the end-trial billing endpoints", async () => {
+  const api = loadApiModule();
+  const calls: Array<{ url: string; method?: string }> = [];
+
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : String(input);
+    calls.push({ url, method: init?.method });
+
+    if (url.endsWith("/stripe/subscription/end-trial/preview")) {
+      return jsonResponse(200, {
+        code: 200,
+        msg: "ok",
+        data: {
+          plan: "pro",
+          billing_cycle: "monthly",
+          amount_due: 1900,
+          currency: "usd",
+          current_trial_end: "2026-12-25T12:00:00Z",
+          next_billing_at: "2027-01-18T12:00:00Z",
+          period_end: "2027-01-18T12:00:00Z",
+          message: "ending the trial now will charge the subscription immediately and start the paid billing period"
+        }
+      });
+    }
+
+    return jsonResponse(200, {
+      code: 200,
+      msg: "ok",
+      data: {
+        status: "active",
+        subscription_status: "active",
+        payment_status: "paid",
+        plan: "pro",
+        billing_cycle: "monthly",
+        provider_subscription_id: "sub_trial",
+        invoice_id: "in_paid_1",
+        invoice_status: "paid",
+        amount_paid: 1900,
+        amount_due: 1900,
+        currency: "usd",
+        current_period_start: "2026-12-18T12:00:00Z",
+        current_period_end: "2027-01-18T12:00:00Z",
+        next_billing_at: "2027-01-18T12:00:00Z",
+        message: "trial ended and subscription is now active"
+      }
+    });
+  }) as typeof fetch;
+
+  const preview = await api.previewEndTrial("jwt-token");
+  const result = await api.endTrial("jwt-token");
+
+  assert.deepEqual(calls, [
+    { url: "https://api.example.com/api/v1/stripe/subscription/end-trial/preview", method: "POST" },
+    { url: "https://api.example.com/api/v1/stripe/subscription/end-trial", method: "POST" }
+  ]);
+  assert.equal(preview.amount_due, 1900);
+  assert.equal(preview.currency, "usd");
+  assert.equal(preview.next_billing_at, "2027-01-18T12:00:00Z");
+  assert.equal(result.status, "active");
+  assert.equal(result.payment_status, "paid");
+  assert.equal(result.amount_paid, 1900);
+});
+
 test("credits checkout leaves price selection to the backend", async () => {
   const api = loadApiModule();
   let requestBody: unknown;

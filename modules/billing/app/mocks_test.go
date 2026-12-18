@@ -35,11 +35,17 @@ type mockProvider struct {
 	portalErr              error
 	previewResult          *domain.SubscriptionPreview
 	previewErr             error
+	endTrialResult         *domain.EndTrialResult
+	endTrialErr            error
+	endTrialPreview        *domain.EndTrialPreview
+	endTrialPreviewErr     error
 
 	cancelCalls              int
 	changeCalls              int
 	scheduleCalls            int
 	previewCalls             int
+	endTrialCalls            int
+	previewEndTrialCalls     int
 	lastChangeInput          domain.SubscriptionChangeInput
 	lastScheduleInput        domain.SubscriptionChangeInput
 	lastPreviewInput         domain.SubscriptionPreviewInput
@@ -232,6 +238,63 @@ func (m *mockProvider) MapPriceToPlan(priceID string) (domain.PlanType, domain.B
 func (m *mockProvider) CreditsPerUnit() int64        { return 40 }
 func (m *mockProvider) IsCreditsPriceID(string) bool { return false }
 func (m *mockProvider) LifetimePriceID() string      { return "price_lifetime" }
+
+func (m *mockProvider) EndTrialNow(ctx context.Context, providerSubscriptionID string) (*domain.EndTrialResult, error) {
+	m.endTrialCalls++
+	if m.endTrialErr != nil {
+		return nil, m.endTrialErr
+	}
+	if m.endTrialResult != nil {
+		res := *m.endTrialResult
+		m.subSnapshot = &res.Snapshot
+		return &res, nil
+	}
+	now := time.Now().UTC()
+	next := now.AddDate(0, 1, 0)
+	snap := domain.SubscriptionSnapshot{
+		ProviderSubscriptionID: providerSubscriptionID,
+		ProductType:            domain.ProductSubscription,
+		Plan:                   domain.PlanPro,
+		Interval:               domain.IntervalMonthly,
+		Status:                 domain.StatusActive,
+		PeriodStart:            &now,
+		PeriodEnd:              &next,
+	}
+	m.subSnapshot = &snap
+	return &domain.EndTrialResult{
+		ProviderSubscriptionID: providerSubscriptionID,
+		Snapshot:               snap,
+		PaymentStatus:          domain.EndTrialPaymentPaid,
+		InvoiceID:              "in_end_trial_1",
+		InvoiceStatus:          "paid",
+		AmountPaid:             1900,
+		AmountDue:              1900,
+		Currency:               "usd",
+	}, nil
+}
+
+func (m *mockProvider) PreviewEndTrial(ctx context.Context, providerCustomerID, providerSubscriptionID string) (*domain.EndTrialPreview, error) {
+	m.previewEndTrialCalls++
+	if m.endTrialPreviewErr != nil {
+		return nil, m.endTrialPreviewErr
+	}
+	if m.endTrialPreview != nil {
+		cp := *m.endTrialPreview
+		return &cp, nil
+	}
+	trialEnd := time.Now().UTC().Add(5 * 24 * time.Hour)
+	nextBilling := time.Now().UTC().AddDate(0, 1, 0)
+	return &domain.EndTrialPreview{
+		Plan:            domain.PlanPro,
+		Interval:        domain.IntervalMonthly,
+		Currency:        "usd",
+		AmountDue:       1900,
+		CurrentTrialEnd: &trialEnd,
+		NextBillingAt:   &nextBilling,
+		PeriodEnd:       &nextBilling,
+		Message:         "ending the trial now will charge the subscription immediately and start the paid billing period",
+	}, nil
+}
 
 // --- mockRepo ----------------------------------------------------------
 

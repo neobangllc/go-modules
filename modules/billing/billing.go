@@ -69,7 +69,7 @@ type Deps struct {
 func New(d Deps) *Module {
 	reservations, _ := d.Customers.(port.CheckoutReservationRepository)
 	checkout := app.NewCheckoutService(d.Provider, d.Customers, d.ReturnURLValidator)
-	subs := app.NewSubscriptionService(d.Provider, d.Customers, d.Bus, d.ReturnURLValidator)
+	subs := app.NewSubscriptionService(d.Provider, d.Customers, d.Bus, d.ReturnURLValidator).WithSubscriptions(d.Subscriptions)
 	webhook := app.NewWebhookService(d.Provider, d.EventRepo, d.Subscriptions, d.UserResolver, d.Bus, reservations).WithCustomers(d.Customers)
 	query := app.NewQueryService(d.Provider, d.Customers)
 

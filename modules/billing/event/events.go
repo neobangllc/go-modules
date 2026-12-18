@@ -81,7 +81,10 @@ type PaymentFailed struct {
 // TrialConverted is emitted when a trialing subscription transitions to
 // active after the first successful payment (trial ended, now paying).
 type TrialConverted struct {
-	Snapshot domain.SubscriptionSnapshot
+	Snapshot   domain.SubscriptionSnapshot
+	InvoiceID  string
+	AmountPaid int64
+	Currency   string
 }
 
 // CreditsPurchased is emitted on a one-time credits checkout success.

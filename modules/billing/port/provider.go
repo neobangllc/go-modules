@@ -155,3 +155,10 @@ type CreditsCheckout struct {
 	SessionID, UserID, State, PaymentStatus string
 	Purchase                                *event.CreditsPurchased
 }
+
+// TrialEnder is an optional provider capability for ending an active trial
+// immediately and previewing the resulting first paid billing cycle.
+type TrialEnder interface {
+	EndTrialNow(ctx context.Context, providerSubscriptionID string) (*domain.EndTrialResult, error)
+	PreviewEndTrial(ctx context.Context, providerCustomerID, providerSubscriptionID string) (*domain.EndTrialPreview, error)
+}

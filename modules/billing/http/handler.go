@@ -526,6 +526,8 @@ func respondAppError(c *gin.Context, err error) {
 		httpresp.Custom(c, http.StatusServiceUnavailable, http.StatusServiceUnavailable, "purchase unavailable", gin.H{"reason": "billing_price_configuration"})
 	case errors.Is(err, domain.ErrPendingSubscriptionChange):
 		httpresp.Custom(c, 409, 409, "resolve pending subscription change", gin.H{"reason": "subscription_change_pending"})
+	case errors.Is(err, domain.ErrSubscriptionNotTrialing):
+		httpresp.Custom(c, http.StatusBadRequest, http.StatusBadRequest, err.Error(), gin.H{"reason": "subscription_not_trialing"})
 	case errors.Is(err, domain.ErrInvalidInput),
 		errors.Is(err, domain.ErrInvalidReturnURL),
 		errors.Is(err, domain.ErrInvalidPriceID),
@@ -556,4 +558,113 @@ func (h *Handler) CancelScheduledChange(c *gin.Context) {
 		return
 	}
 	httpresp.OK(c, gin.H{"status": "scheduled_change_removed"})
+}
+
+type endTrialResponse struct {
+	Status                 string                       `json:"status"`
+	SubscriptionStatus     domain.SubscriptionStatus    `json:"subscription_status"`
+	PaymentStatus          domain.EndTrialPaymentStatus `json:"payment_status"`
+	Plan                   domain.PlanType              `json:"plan"`
+	BillingCycle           domain.BillingInterval       `json:"billing_cycle"`
+	ProviderSubscriptionID string                       `json:"provider_subscription_id"`
+	InvoiceID              string                       `json:"invoice_id,omitempty"`
+	InvoiceStatus          string                       `json:"invoice_status,omitempty"`
+	HostedInvoiceURL       string                       `json:"hosted_invoice_url,omitempty"`
+	AmountPaid             int64                        `json:"amount_paid"`
+	AmountDue              int64                        `json:"amount_due"`
+	Currency               string                       `json:"currency"`
+	CurrentPeriodStart     string                       `json:"current_period_start,omitempty"`
+	CurrentPeriodEnd       string                       `json:"current_period_end,omitempty"`
+	NextBillingAt          string                       `json:"next_billing_at,omitempty"`
+	Message                string                       `json:"message"`
+}
+
+type previewEndTrialResponse struct {
+	Plan            domain.PlanType        `json:"plan"`
+	BillingCycle    domain.BillingInterval `json:"billing_cycle"`
+	AmountDue       int64                  `json:"amount_due"`
+	Currency        string                 `json:"currency"`
+	CurrentTrialEnd string                 `json:"current_trial_end,omitempty"`
+	NextBillingAt   string                 `json:"next_billing_at,omitempty"`
+	PeriodEnd       string                 `json:"period_end,omitempty"`
+	Message         string                 `json:"message"`
+}
+
+// EndTrial ends an active free trial immediately and starts paid billing.
+func (h *Handler) EndTrial(c *gin.Context) {
+	userID, ok := h.userID(c)
+	if !ok {
+		return
+	}
+	res, err := h.subscription.EndTrial(c.Request.Context(), userID)
+	if err != nil {
+		respondAppError(c, err)
+		return
+	}
+
+	status := string(domain.EndTrialPaymentFailed)
+	message := "payment failed; complete payment using the hosted invoice URL"
+	hostedURL := res.HostedInvoiceURL
+	switch res.PaymentStatus {
+	case domain.EndTrialPaymentPaid:
+		status = string(domain.StatusActive)
+		message = "trial ended and subscription is now active"
+		hostedURL = ""
+	case domain.EndTrialPaymentRequiresAction:
+		status = string(domain.EndTrialPaymentRequiresAction)
+		message = "payment requires additional authentication"
+	}
+
+	periodEnd := formatTimePtr(res.Snapshot.PeriodEnd)
+	httpresp.OK(c, endTrialResponse{
+		Status:                 status,
+		SubscriptionStatus:     res.Snapshot.Status,
+		PaymentStatus:          res.PaymentStatus,
+		Plan:                   res.Snapshot.Plan,
+		BillingCycle:           res.Snapshot.Interval,
+		ProviderSubscriptionID: res.ProviderSubscriptionID,
+		InvoiceID:              res.InvoiceID,
+		InvoiceStatus:          res.InvoiceStatus,
+		HostedInvoiceURL:       hostedURL,
+		AmountPaid:             res.AmountPaid,
+		AmountDue:              res.AmountDue,
+		Currency:               res.Currency,
+		CurrentPeriodStart:     formatTimePtr(res.Snapshot.PeriodStart),
+		CurrentPeriodEnd:       periodEnd,
+		NextBillingAt:          periodEnd,
+		Message:                message,
+	})
+}
+
+// PreviewEndTrial returns the immediate charge and next billing date for ending
+// an active trial now.
+func (h *Handler) PreviewEndTrial(c *gin.Context) {
+	userID, ok := h.userID(c)
+	if !ok {
+		return
+	}
+	res, err := h.subscription.PreviewEndTrial(c.Request.Context(), userID)
+	if err != nil {
+		respondAppError(c, err)
+		return
+	}
+
+	nextBillingAt := formatTimePtr(res.NextBillingAt)
+	periodEnd := formatTimePtr(res.PeriodEnd)
+	if periodEnd == "" {
+		periodEnd = nextBillingAt
+	}
+	if nextBillingAt == "" {
+		nextBillingAt = periodEnd
+	}
+	httpresp.OK(c, previewEndTrialResponse{
+		Plan:            res.Plan,
+		BillingCycle:    res.Interval,
+		AmountDue:       res.AmountDue,
+		Currency:        res.Currency,
+		CurrentTrialEnd: formatTimePtr(res.CurrentTrialEnd),
+		NextBillingAt:   nextBillingAt,
+		PeriodEnd:       periodEnd,
+		Message:         res.Message,
+	})
 }
