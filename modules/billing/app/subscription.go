@@ -15,6 +15,7 @@ import (
 type SubscriptionService struct {
 	provider   port.Provider
 	customers  port.CustomerStore
+	subs       port.SubscriptionRepository
 	bus        port.EventBus
 	returnURLs port.ReturnURLValidator
 }
@@ -25,6 +26,14 @@ func NewSubscriptionService(p port.Provider, c port.CustomerStore, b port.EventB
 		returnURLs = validators[0]
 	}
 	return &SubscriptionService{provider: p, customers: c, bus: b, returnURLs: returnURLs}
+}
+
+// WithSubscriptions attaches the canonical subscription repository so
+// synchronous mutations (such as EndTrial) persist updated snapshots
+// immediately without waiting for asynchronous webhooks.
+func (s *SubscriptionService) WithSubscriptions(subs port.SubscriptionRepository) *SubscriptionService {
+	s.subs = subs
+	return s
 }
 
 // CancelResult describes when a cancellation will take effect.
@@ -345,4 +354,173 @@ func (s *SubscriptionService) CancelScheduledChange(ctx context.Context, userID 
 		return domain.ErrInvalidInput
 	}
 	return provider.CancelScheduledChange(ctx, customer.ProviderSubscriptionID)
+}
+
+// EndTrial ends an active free trial immediately, triggers the first paid
+// invoice, persists the resulting subscription snapshot, and emits either
+// TrialConverted (on paid activation) or SubscriptionUpdated (on payment
+// failure / authentication required).
+func (s *SubscriptionService) EndTrial(ctx context.Context, userID string) (*domain.EndTrialResult, error) {
+	userID = strings.TrimSpace(userID)
+	cust, err := s.customers.LoadCustomer(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	if customerLifetimePlan(cust) {
+		return nil, domain.ErrSubscriptionNotTrialing
+	}
+	subID := strings.TrimSpace(cust.ProviderSubscriptionID)
+	if subID == "" || subscriptionStatusEnded(cust.SubscriptionStatus) {
+		return nil, domain.ErrSubscriptionNotTrialing
+	}
+	ender, ok := s.provider.(port.TrialEnder)
+	if !ok {
+		return nil, domain.ErrProviderDisabled
+	}
+
+	current, err := s.provider.GetSubscription(ctx, subID)
+	if err != nil {
+		return nil, err
+	}
+	if !isSnapshotTrialing(current, time.Now().UTC()) {
+		return nil, domain.ErrSubscriptionNotTrialing
+	}
+	if current.ScheduledChange != nil || current.PendingPayment != nil {
+		return nil, domain.ErrPendingSubscriptionChange
+	}
+
+	res, err := ender.EndTrialNow(ctx, subID)
+	if err != nil {
+		return nil, err
+	}
+	if res == nil {
+		return nil, fmt.Errorf("billing: provider returned empty end-trial result")
+	}
+	if res.ProviderSubscriptionID == "" {
+		res.ProviderSubscriptionID = subID
+	}
+	if res.Snapshot.ProviderSubscriptionID == "" {
+		res.Snapshot.ProviderSubscriptionID = res.ProviderSubscriptionID
+	}
+	if res.Snapshot.ProviderCustomerID == "" {
+		res.Snapshot.ProviderCustomerID = cust.ProviderCustomerID
+	}
+	if res.Snapshot.ProductType == "" {
+		res.Snapshot.ProductType = domain.ProductSubscription
+	}
+
+	now := time.Now().UTC()
+	eventID := "end_trial:" + res.ProviderSubscriptionID
+	if invoiceID := strings.TrimSpace(res.InvoiceID); invoiceID != "" {
+		eventID = "end_trial:" + invoiceID
+	}
+
+	if s.subs != nil {
+		if _, err := s.subs.UpsertSnapshot(ctx, userID, s.provider.Name(), res.Snapshot, now, eventID); err != nil {
+			return nil, fmt.Errorf("billing: persist end-trial snapshot: %w", err)
+		}
+	}
+
+	if res.PaymentStatus == domain.EndTrialPaymentPaid {
+		if err := s.bus.Publish(ctx, event.Envelope{
+			Kind:            event.KindTrialConverted,
+			UserID:          userID,
+			Provider:        s.provider.Name(),
+			ProviderEventID: eventID,
+			OccurredAt:      now,
+			Payload: event.TrialConverted{
+				Snapshot:   res.Snapshot,
+				InvoiceID:  res.InvoiceID,
+				AmountPaid: res.AmountPaid,
+				Currency:   res.Currency,
+			},
+		}); err != nil {
+			return nil, fmt.Errorf("billing: publish trial converted event: %w", err)
+		}
+	} else {
+		if err := s.bus.Publish(ctx, event.Envelope{
+			Kind:            event.KindSubscriptionUpdated,
+			UserID:          userID,
+			Provider:        s.provider.Name(),
+			ProviderEventID: eventID,
+			OccurredAt:      now,
+			Payload:         event.SubscriptionUpdated{Snapshot: res.Snapshot},
+		}); err != nil {
+			return nil, fmt.Errorf("billing: publish subscription updated event: %w", err)
+		}
+	}
+
+	return res, nil
+}
+
+// PreviewEndTrial returns the immediate invoice amount and next billing date
+// if the user ends their active trial now.
+func (s *SubscriptionService) PreviewEndTrial(ctx context.Context, userID string) (*domain.EndTrialPreview, error) {
+	userID = strings.TrimSpace(userID)
+	cust, err := s.customers.LoadCustomer(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	if customerLifetimePlan(cust) {
+		return nil, domain.ErrSubscriptionNotTrialing
+	}
+	subID := strings.TrimSpace(cust.ProviderSubscriptionID)
+	if subID == "" || subscriptionStatusEnded(cust.SubscriptionStatus) {
+		return nil, domain.ErrSubscriptionNotTrialing
+	}
+	ender, ok := s.provider.(port.TrialEnder)
+	if !ok {
+		return nil, domain.ErrProviderDisabled
+	}
+
+	current, err := s.provider.GetSubscription(ctx, subID)
+	if err != nil {
+		return nil, err
+	}
+	if !isSnapshotTrialing(current, time.Now().UTC()) {
+		return nil, domain.ErrSubscriptionNotTrialing
+	}
+	if current.ScheduledChange != nil || current.PendingPayment != nil {
+		return nil, domain.ErrPendingSubscriptionChange
+	}
+
+	preview, err := ender.PreviewEndTrial(ctx, cust.ProviderCustomerID, subID)
+	if err != nil {
+		return nil, err
+	}
+	if preview == nil {
+		return nil, fmt.Errorf("billing: provider returned empty end-trial preview")
+	}
+	if preview.Plan == "" {
+		preview.Plan = current.Plan
+	}
+	if !preview.Interval.Valid() {
+		preview.Interval = current.Interval
+	}
+	if preview.CurrentTrialEnd == nil {
+		if current.TrialEnd != nil {
+			preview.CurrentTrialEnd = current.TrialEnd
+		} else {
+			preview.CurrentTrialEnd = current.PeriodEnd
+		}
+	}
+	if preview.PeriodEnd == nil {
+		preview.PeriodEnd = preview.NextBillingAt
+	}
+	if preview.NextBillingAt == nil {
+		preview.NextBillingAt = preview.PeriodEnd
+	}
+	return preview, nil
+}
+
+func isSnapshotTrialing(snapshot *domain.SubscriptionSnapshot, now time.Time) bool {
+	if snapshot == nil {
+		return false
+	}
+	if snapshot.Status == domain.StatusTrialing {
+		return true
+	}
+	// A trialing subscription with a pending cancellation is normalized to
+	// StatusCanceling, so check its remaining trial end timestamp.
+	return snapshot.Status == domain.StatusCanceling && snapshot.TrialEnd != nil && snapshot.TrialEnd.After(now)
 }

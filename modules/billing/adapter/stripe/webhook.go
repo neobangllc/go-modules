@@ -442,6 +442,9 @@ func (p *Provider) snapshotFromMap(data map[string]any) *domain.SubscriptionSnap
 	if snap.PeriodEnd == nil && snap.Status == domain.StatusTrialing {
 		snap.PeriodEnd = unixToTimePtr(getInt64(data, "trial_end"))
 	}
+	if trialEnd := unixToTimePtr(getInt64(data, "trial_end")); trialEnd != nil {
+		snap.TrialEnd = trialEnd
+	}
 	if snap.CancelEffectiveAt == nil && snap.CancelAtPeriodEnd {
 		snap.CancelEffectiveAt = snap.PeriodEnd
 	}

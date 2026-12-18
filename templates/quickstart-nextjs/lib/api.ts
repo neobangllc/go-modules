@@ -485,6 +485,52 @@ export async function reactivateSubscription(token: string): Promise<{ message: 
   });
 }
 
+export type EndTrialPaymentStatus = "paid" | "requires_action" | "payment_failed";
+
+export type EndTrialResult = {
+  status: "active" | "requires_action" | "payment_failed";
+  subscription_status: string;
+  payment_status: EndTrialPaymentStatus;
+  plan: string;
+  billing_cycle: string;
+  provider_subscription_id: string;
+  invoice_id?: string;
+  invoice_status?: string;
+  hosted_invoice_url?: string;
+  amount_paid: number;
+  amount_due: number;
+  currency: string;
+  current_period_start?: string;
+  current_period_end?: string;
+  next_billing_at?: string;
+  message: string;
+};
+
+export type EndTrialPreview = {
+  plan: string;
+  billing_cycle: string;
+  amount_due: number;
+  currency: string;
+  current_trial_end?: string;
+  next_billing_at?: string;
+  period_end?: string;
+  message: string;
+};
+
+export async function endTrial(token: string): Promise<EndTrialResult> {
+  return apiRequest<EndTrialResult>("/stripe/subscription/end-trial", {
+    method: "POST",
+    authToken: token
+  });
+}
+
+export async function previewEndTrial(token: string): Promise<EndTrialPreview> {
+  return apiRequest<EndTrialPreview>("/stripe/subscription/end-trial/preview", {
+    method: "POST",
+    authToken: token
+  });
+}
+
 export async function getReferralCode(token: string): Promise<ReferralCodeResult> {
   return apiRequest<ReferralCodeResult>("/referral/code", {
     authToken: token

@@ -9,6 +9,10 @@ top-level [VERSIONING.md](../../VERSIONING.md).
 
 ### Added
 
+- Support ending an active free trial early and starting paid billing immediately:
+  - `POST /api/v1/stripe/subscription/end-trial` and `POST /api/v1/stripe/subscription/end-trial/preview` routes, handlers (`Handler.EndTrial`, `Handler.PreviewEndTrial`), and `SubscriptionService.EndTrial` / `SubscriptionService.PreviewEndTrial` (plus `SubscriptionService.WithSubscriptions` wired in `billing.New`).
+  - Optional `port.TrialEnder` capability implemented by `adapter/stripe.Provider` with `trial_end=now`, automatic pending-cancellation clearing (`cancel_at_period_end=false` / `cancel_at=""`), `latest_invoice` + `latest_invoice.payment_intent` expansion, deterministic `Idempotency-Key`, and explicit `paid` / `requires_action` / `payment_failed` classification with `hosted_invoice_url`.
+  - `domain.ErrSubscriptionNotTrialing` (HTTP 400 with `reason: "subscription_not_trialing"`), `domain.EndTrialPaymentStatus`, `domain.EndTrialResult`, `domain.EndTrialPreview`, and additive `domain.SubscriptionSnapshot.TrialEnd` + `event.TrialConverted` invoice metadata (`InvoiceID`, `AmountPaid`, `Currency`).
 - `domain.ErrAccountNotFound` for missing host accounts returned by `port.AccountLookup`.
 - Optional `port.SubscriptionReader` capability for inspecting stored subscription snapshots during webhook reconciliation.
 - `domain.InvoiceItem` fields `AmountPaid`, `AmountRemaining` (integer minor units), and `HostedInvoiceURL`, with explicit backward-compatible PascalCase JSON tags.

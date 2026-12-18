@@ -104,6 +104,7 @@ type SubscriptionSnapshot struct {
 	CancelAtPeriodEnd      bool
 	PeriodStart            *time.Time
 	PeriodEnd              *time.Time
+	TrialEnd               *time.Time
 	CancelEffectiveAt      *time.Time
 	ScheduledChange        *ScheduledChange
 	PendingPayment         *PendingPayment
@@ -148,4 +149,40 @@ type PendingPayment struct {
 	InvoiceURL string     `json:"invoice_url,omitempty"`
 	AmountDue  int64      `json:"amount_due"`
 	Currency   string     `json:"currency"`
+}
+
+// EndTrialPaymentStatus describes the immediate payment outcome when ending a
+// subscription trial early.
+type EndTrialPaymentStatus string
+
+const (
+	EndTrialPaymentPaid           EndTrialPaymentStatus = "paid"
+	EndTrialPaymentRequiresAction EndTrialPaymentStatus = "requires_action"
+	EndTrialPaymentFailed         EndTrialPaymentStatus = "payment_failed"
+)
+
+// EndTrialResult summarizes the provider outcome of ending a trial immediately.
+type EndTrialResult struct {
+	ProviderSubscriptionID string
+	Snapshot               SubscriptionSnapshot
+	PaymentStatus          EndTrialPaymentStatus
+	InvoiceID              string
+	InvoiceStatus          string
+	HostedInvoiceURL       string
+	AmountPaid             int64
+	AmountDue              int64
+	Currency               string
+}
+
+// EndTrialPreview summarizes the expected charge and next billing date when
+// ending a trial immediately.
+type EndTrialPreview struct {
+	Plan            PlanType
+	Interval        BillingInterval
+	Currency        string
+	AmountDue       int64
+	CurrentTrialEnd *time.Time
+	NextBillingAt   *time.Time
+	PeriodEnd       *time.Time
+	Message         string
 }

@@ -186,6 +186,8 @@ func mountBillingUnavailable(publicGroup, userGroup *gin.RouterGroup) {
 	userGroup.POST("/stripe/checkout/session", billingUnavailable)
 	userGroup.POST("/stripe/subscription/preview", billingUnavailable)
 	userGroup.POST("/stripe/subscription/change", billingUnavailable)
+	userGroup.POST("/stripe/subscription/end-trial", billingUnavailable)
+	userGroup.POST("/stripe/subscription/end-trial/preview", billingUnavailable)
 	userGroup.POST("/stripe/subscription/cancel", billingUnavailable)
 	userGroup.POST("/stripe/subscription/reactivate", billingUnavailable)
 	userGroup.POST("/stripe/portal/session", billingUnavailable)

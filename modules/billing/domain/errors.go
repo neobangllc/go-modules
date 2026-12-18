@@ -15,6 +15,7 @@ var (
 	ErrNoBillingCustomer            = errors.New("billing: no billing customer")
 	ErrNoActiveSubscription         = errors.New("billing: no active subscription")
 	ErrNoSubscriptionToReactive     = errors.New("billing: no subscription to reactivate")
+	ErrSubscriptionNotTrialing      = errors.New("billing: subscription is not in trial")
 	ErrSubscriptionCheckoutConflict = errors.New("billing: an existing paid entitlement conflicts with a new subscription or lifetime checkout")
 	ErrInvalidReturnURL             = errors.New("billing: return URL is not allowed")
 	ErrSignatureInvalid             = errors.New("billing: webhook signature invalid")

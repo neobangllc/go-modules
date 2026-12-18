@@ -34,6 +34,7 @@
 | 同周期降级，例如 Premium 年付 → Pro 年付 | 创建或更新 Subscription Schedule，下周期生效 |
 | 同档或升档的月付 → 年付 | 立即切换并重置计费周期；任何降档均下周期生效 |
 | 年付 → 月付 | 下周期切换 |
+| 试用期内立即结束试用并马上付费 | 仅对试用中订阅（含试用期内已预约取消的订阅，会自动清除取消标记）有效；调用 Stripe `trial_end=now` 立即开票扣款并携带确定性 `Idempotency-Key`。扣款成功立即落库 `active` 快照并发出 `TrialConverted` 事件；扣款失败或需 3DS 认证时立即落库 `past_due`/`incomplete` 快照并在响应返回 `payment_failed` / `requires_action` 与 `hosted_invoice_url` |
 | 主动取消续费 | 默认周期末取消；当前周期不立即终止 |
 | 3 天后取消 | 保留兼容 API，默认用户页面已移除；自定义产品才使用 |
 | 撤销尚未生效的取消 | 清除 `cancel_at_period_end` 和 `cancel_at` |
@@ -67,6 +68,8 @@ Stripe 的 [取消生命周期](https://docs.stripe.com/billing/subscriptions/ca
 | 能力 | 入口 |
 | --- | --- |
 | 当前套餐、待付款、预约套餐、取消生效时间 | `GET /api/v1/stripe/subscription` |
+| 预览立即结束试用的应付金额与下期续费日 | `POST /api/v1/stripe/subscription/end-trial/preview` |
+| 试用期内立即结束试用并马上付费 | `POST /api/v1/stripe/subscription/end-trial` |
 | 撤销预约变更（保留当前订阅） | `POST /api/v1/stripe/subscription/scheduled-change/cancel` |
 | 当前用户的全部购买记录 | `GET /api/v1/billing/purchases?page=1&limit=10` |
 | 后端计算的实际会员权益 | `GET /api/v1/account/membership` |
@@ -233,6 +236,9 @@ fixture 可用于测试接收器，但不一定有本项目的 user / customer /
 | 正常自动续费 | Test Clock 推进一个周期 | 只收一次款、延长权益；不重复赠送邀请奖励或错误增加 credits |
 | 取消自动续费 | 周期中取消，推进到结束前／后 | 前可用、后不可用，不再续扣；单独购买的 credits 保留 |
 | 撤销取消 | 结束前恢复，再推进 | 清除取消计划，下一期正常续费 |
+| 立即结束试用（成功） | 试用中先预览再调用 `end-trial` | 预览金额与实际账单一致；立即扣款转 `active`、更新新账期并触发 `TrialConverted`；再次调用返回 400 `subscription_not_trialing` |
+| 立即结束试用（试用中已预约取消） | 试用期取消续费后再调用 `end-trial` | 自动清除取消标记并转正为 `active`，后续正常自动续费 |
+| 立即结束试用（拒付／需 3DS） | 更换测试卡后调用 `end-trial` | 本地快照立即落为 `past_due`/`incomplete`（不发 `TrialConverted`），响应返回 `payment_failed`/`requires_action` 与 `hosted_invoice_url`，完成补款后转 `active` |
 | 已终止后回购 | 结束后尝试恢复和新购 | 旧订阅不能恢复，新 Checkout 可正常开通，无永久预订锁 |
 | 3 天后取消 | 在模拟时间起点设置并推进 | 准确生效时间、最终账单／抵扣符合规则；重复请求不得无意延长取消时间 |
 | 续费失败后恢复 | 续费拒付，更新卡并补款 | 催收状态与宽限期正确，恢复后不重复扣权益或赠额 |

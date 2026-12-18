@@ -607,6 +607,16 @@ func TestAuthenticatedEndpointsReturnUnauthorizedWhenAccountMissing(t *testing.T
 			body:   `{"plan":"pro","interval":"monthly"}`,
 		},
 		{
+			name:   "end trial",
+			method: http.MethodPost,
+			path:   "/api/v1/stripe/subscription/end-trial",
+		},
+		{
+			name:   "preview end trial",
+			method: http.MethodPost,
+			path:   "/api/v1/stripe/subscription/end-trial/preview",
+		},
+		{
 			name:   "cancel scheduled change",
 			method: http.MethodPost,
 			path:   "/api/v1/stripe/subscription/scheduled-change/cancel",
