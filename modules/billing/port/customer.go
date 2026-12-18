@@ -8,6 +8,8 @@ import (
 
 // AccountLookup is the only host-user projection required by billing.
 // Implement it in the host project; billing never queries a fixed users table.
+// Return domain.ErrAccountNotFound (or gorm.ErrRecordNotFound / sql.ErrNoRows)
+// when no host account exists for the given user ID or email.
 type AccountLookup interface {
 	FindBillingAccount(ctx context.Context, userID string) (Account, error)
 	FindUserIDByEmail(ctx context.Context, email string) (string, error)

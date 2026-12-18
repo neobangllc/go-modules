@@ -519,6 +519,8 @@ func formatTimePtr(value *time.Time) string {
 
 func respondAppError(c *gin.Context, err error) {
 	switch {
+	case errors.Is(err, domain.ErrAccountNotFound):
+		respondError(c, http.StatusUnauthorized, domain.ErrAccountNotFound.Error())
 	case errors.Is(err, domain.ErrPriceConfiguration):
 		slog.ErrorContext(c.Request.Context(), "billing: invalid price configuration", "error", err)
 		httpresp.Custom(c, http.StatusServiceUnavailable, http.StatusServiceUnavailable, "purchase unavailable", gin.H{"reason": "billing_price_configuration"})

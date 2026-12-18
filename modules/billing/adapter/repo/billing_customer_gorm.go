@@ -2,6 +2,7 @@ package repo
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"strings"
@@ -30,6 +31,9 @@ func (s *CustomerStore) LoadCustomer(ctx context.Context, userID string) (port.C
 	}
 	account, err := s.accounts.FindBillingAccount(ctx, userID)
 	if err != nil {
+		if isAccountNotFound(err) {
+			return port.Customer{}, domain.ErrAccountNotFound
+		}
 		return port.Customer{}, err
 	}
 
@@ -256,6 +260,12 @@ func (s *CustomerStore) ReleaseCheckoutReservationBySubscription(ctx context.Con
 		return false, result.Error
 	}
 	return result.RowsAffected > 0, nil
+}
+
+func isAccountNotFound(err error) bool {
+	return errors.Is(err, domain.ErrAccountNotFound) ||
+		errors.Is(err, gorm.ErrRecordNotFound) ||
+		errors.Is(err, sql.ErrNoRows)
 }
 
 var _ port.CustomerStore = (*CustomerStore)(nil)

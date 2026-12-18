@@ -3,7 +3,9 @@ package http
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -210,9 +212,13 @@ func (handlerTestProvider) LifetimePriceID() string { return "price_lifetime" }
 
 type handlerTestCustomerStore struct {
 	customer port.Customer
+	err      error
 }
 
 func (s handlerTestCustomerStore) LoadCustomer(ctx context.Context, userID string) (port.Customer, error) {
+	if s.err != nil {
+		return port.Customer{}, s.err
+	}
 	return s.customer, nil
 }
 func (s handlerTestCustomerStore) SaveCustomerID(ctx context.Context, userID, provider, customerID string) error {
@@ -432,5 +438,127 @@ func TestCancelScheduledChangeRequiresIdentityAndUsesOwnedSubscription(t *testin
 		} else if w.Code != 401 || provider.subscriptionID != "" {
 			t.Fatalf("anonymous: %d %s", w.Code, w.Body)
 		}
+	}
+}
+
+func TestRespondAppErrorMapsAccountNotFoundToUnauthorized(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, err := range []error{
+		domain.ErrAccountNotFound,
+		fmt.Errorf("internal user query failed: %w", domain.ErrAccountNotFound),
+	} {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/stripe/subscription", nil)
+
+		respondAppError(c, err)
+
+		if w.Code != http.StatusUnauthorized {
+			t.Fatalf("err=%v status=%d body=%s, want 401", err, w.Code, w.Body.String())
+		}
+		if strings.Contains(w.Body.String(), "internal user query failed") {
+			t.Fatalf("internal detail leaked: %s", w.Body.String())
+		}
+		var body struct {
+			Code int    `json:"code"`
+			Msg  string `json:"msg"`
+			Data any    `json:"data"`
+		}
+		if decErr := json.Unmarshal(w.Body.Bytes(), &body); decErr != nil {
+			t.Fatalf("unmarshal response %q: %v", w.Body.String(), decErr)
+		}
+		if body.Code != http.StatusUnauthorized || body.Msg != domain.ErrAccountNotFound.Error() {
+			t.Fatalf("unexpected envelope: %+v", body)
+		}
+	}
+}
+
+func TestAuthenticatedEndpointsReturnUnauthorizedWhenAccountMissing(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	missingStore := handlerTestCustomerStore{err: domain.ErrAccountNotFound}
+	handler := NewHandler(Deps{
+		Checkout:     app.NewCheckoutService(handlerTestProvider{}, missingStore),
+		Subscription: app.NewSubscriptionService(handlerTestProvider{}, missingStore, handlerTestBus{}),
+		Query:        app.NewQueryService(handlerTestProvider{}, missingStore),
+		GetUserID: func(*gin.Context) (string, bool) {
+			return "u-stale-session", true
+		},
+	})
+	router := gin.New()
+	Mount(handler, router.Group("/public"), router.Group("/api/v1"))
+
+	requests := []struct {
+		name   string
+		method string
+		path   string
+		body   string
+	}{
+		{name: "get subscription", method: http.MethodGet, path: "/api/v1/stripe/subscription"},
+		{name: "list invoices", method: http.MethodGet, path: "/api/v1/stripe/invoices"},
+		{
+			name:   "create checkout session",
+			method: http.MethodPost,
+			path:   "/api/v1/stripe/checkout/session",
+			body:   `{"product_type":"credits","quantity":1,"success_url":"https://app.test/success","cancel_url":"https://app.test/cancel"}`,
+		},
+		{
+			name:   "preview subscription change",
+			method: http.MethodPost,
+			path:   "/api/v1/stripe/subscription/preview",
+			body:   `{"plan":"pro","interval":"monthly"}`,
+		},
+		{
+			name:   "change subscription",
+			method: http.MethodPost,
+			path:   "/api/v1/stripe/subscription/change",
+			body:   `{"plan":"pro","interval":"monthly"}`,
+		},
+		{
+			name:   "cancel scheduled change",
+			method: http.MethodPost,
+			path:   "/api/v1/stripe/subscription/scheduled-change/cancel",
+		},
+		{
+			name:   "cancel subscription",
+			method: http.MethodPost,
+			path:   "/api/v1/stripe/subscription/cancel",
+			body:   `{"cancel_type":"end_of_period"}`,
+		},
+		{
+			name:   "reactivate subscription",
+			method: http.MethodPost,
+			path:   "/api/v1/stripe/subscription/reactivate",
+		},
+		{
+			name:   "create billing portal session",
+			method: http.MethodPost,
+			path:   "/api/v1/stripe/portal/session",
+			body:   `{"return_url":"https://app.test/billing"}`,
+		},
+	}
+
+	for _, tc := range requests {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
+			if tc.body != "" {
+				req.Header.Set("Content-Type", "application/json")
+			}
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, req)
+
+			if w.Code != http.StatusUnauthorized {
+				t.Fatalf("%s %s status=%d body=%s, want 401", tc.method, tc.path, w.Code, w.Body.String())
+			}
+			var env struct {
+				Code int    `json:"code"`
+				Msg  string `json:"msg"`
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &env); err != nil {
+				t.Fatalf("unmarshal %q: %v", w.Body.String(), err)
+			}
+			if env.Code != http.StatusUnauthorized || env.Msg != domain.ErrAccountNotFound.Error() {
+				t.Fatalf("%s %s envelope=%+v", tc.method, tc.path, env)
+			}
+		})
 	}
 }
