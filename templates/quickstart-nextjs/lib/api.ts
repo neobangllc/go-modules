@@ -459,12 +459,12 @@ export async function listInvoices(token: string, page = 1, limit = 10): Promise
     items: data.items.map((item) => ({
       id: item.ID,
       amount_usd: item.AmountUSD,
-      amount_paid: item.AmountPaid,
-      amount_remaining: item.AmountRemaining,
+      ...(item.AmountPaid !== undefined ? { amount_paid: item.AmountPaid } : {}),
+      ...(item.AmountRemaining !== undefined ? { amount_remaining: item.AmountRemaining } : {}),
       status: item.Status,
       period: item.Period,
       pdf_url: item.PDFURL,
-      hosted_invoice_url: item.HostedInvoiceURL,
+      ...(item.HostedInvoiceURL !== undefined ? { hosted_invoice_url: item.HostedInvoiceURL } : {}),
       created_at: item.CreatedAt
     }))
   };
