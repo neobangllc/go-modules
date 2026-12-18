@@ -548,3 +548,50 @@ test("membership, purchase history and scheduled cancellation use authenticated 
  assert.deepEqual(calls.map(v=>v.url),["https://api.example.com/api/v1/account/membership","https://api.example.com/api/v1/billing/purchases?page=2&limit=10","https://api.example.com/api/v1/stripe/subscription/scheduled-change/cancel"]);
  assert.equal(calls[2].method,"POST");assert.ok(calls.every(v=>v.authorization==="Bearer test-token"));
 });
+
+test("listInvoices maps unpaid amount breakdown and hosted payment URL", async () => {
+  const api = loadApiModule();
+  globalThis.fetch = (async () =>
+    jsonResponse(200, {
+      code: 200,
+      msg: "ok",
+      data: {
+        items: [
+          {
+            ID: "inv_unpaid",
+            AmountUSD: 149,
+            AmountPaid: 0,
+            AmountRemaining: 14900,
+            Status: "open",
+            Period: "2026-12",
+            PDFURL: "https://invoice.stripe.com/i/test/unpaid.pdf",
+            HostedInvoiceURL: "https://invoice.stripe.com/i/test/pay",
+            CreatedAt: "2030-01-01T00:00:00Z"
+          }
+        ],
+        total: 1,
+        page: 1,
+        limit: 10
+      }
+    })) as typeof fetch;
+
+  const result = await api.listInvoices("jwt-token", 1, 10);
+  assert.deepEqual(result, {
+    items: [
+      {
+        id: "inv_unpaid",
+        amount_usd: 149,
+        amount_paid: 0,
+        amount_remaining: 14900,
+        status: "open",
+        period: "2026-12",
+        pdf_url: "https://invoice.stripe.com/i/test/unpaid.pdf",
+        hosted_invoice_url: "https://invoice.stripe.com/i/test/pay",
+        created_at: "2030-01-01T00:00:00Z"
+      }
+    ],
+    total: 1,
+    page: 1,
+    limit: 10
+  });
+});

@@ -27,6 +27,13 @@ type SubscriptionRepository interface {
 	UpsertSnapshot(ctx context.Context, userID, provider string, snapshot domain.SubscriptionSnapshot, occurredAt time.Time, providerEventID string) (bool, error)
 }
 
+// SubscriptionReader is an optional capability on SubscriptionRepository that
+// allows webhook processing to inspect the stored subscription row when a stale
+// event arrives for the same provider subscription ID.
+type SubscriptionReader interface {
+	FindByProviderSubscriptionID(ctx context.Context, subscriptionID string) (*domain.BillingSubscription, error)
+}
+
 // CheckoutReservationRepository serializes subscription/lifetime checkout
 // creation across processes. A reservation must live at least as long as the
 // provider-side checkout session it protects.

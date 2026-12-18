@@ -476,3 +476,146 @@ func TestPeriodEndPreviewSkipsUpcomingInvoice(t *testing.T) {
 		}
 	}
 }
+
+func TestTrialPlanChangesClockSkewAndMissingCurrentPeriod(t *testing.T) {
+	t.Run("clock skew past trial_end still avoids billing_cycle_anchor and past trial_end", func(t *testing.T) {
+		pastTrialEnd := time.Now().Add(-30 * time.Second).Unix()
+		var writes int
+		p := stripeMock(t, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if r.URL.Path != "/v1/subscriptions/sub_skew" {
+				t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			price, interval := "price_starter_m", "month"
+			if r.Method == http.MethodPost {
+				writes++
+				form := readForm(t, r)
+				if form.Get("billing_cycle_anchor") != "" {
+					t.Errorf("trialing change must never send billing_cycle_anchor: %v", form)
+				}
+				if form.Get("trial_end") != "" {
+					t.Errorf("past trial_end must not be re-sent: %v", form)
+				}
+				if form.Get("proration_behavior") != "none" || form.Get("payment_behavior") != "" {
+					t.Errorf("trialing change must keep proration_behavior=none and empty payment_behavior: %v", form)
+				}
+				price, interval = "price_pro_y", "year"
+			}
+			fmt.Fprintf(w, `{"id":"sub_skew","customer":"cus_skew","status":"trialing","currency":"usd","trial_end":%d,"current_period_end":%d,"items":{"data":[{"id":"si_skew","price":{"id":%q,"recurring":{"interval":%q}}}]}}`, pastTrialEnd, pastTrialEnd, price, interval)
+		})
+		p.cfg.SubscriptionPrices[domain.PlanPro][domain.IntervalYearly] = "price_pro_y"
+
+		preview, err := p.PreviewSubscriptionChange(t.Context(), "cus_skew", "sub_skew", domain.SubscriptionPreviewInput{
+			Plan: domain.PlanPro, Interval: domain.IntervalYearly, Mode: domain.ChangeModePeriodEnd,
+		})
+		if err != nil {
+			t.Fatalf("PreviewSubscriptionChange: %v", err)
+		}
+		if preview.ImmediateCharge || preview.EffectiveAtPeriodEnd || preview.Mode != domain.ChangeModeImmediateProrated || writes != 0 {
+			t.Fatalf("unexpected trial preview under clock skew: %+v writes=%d", preview, writes)
+		}
+
+		snap, err := p.ChangeSubscription(t.Context(), "sub_skew", domain.SubscriptionChangeInput{
+			Plan: domain.PlanPro, Interval: domain.IntervalYearly, Mode: domain.ChangeModeImmediateResetCycle,
+		})
+		if err != nil {
+			t.Fatalf("ChangeSubscription: %v", err)
+		}
+		if writes != 1 || snap.Plan != domain.PlanPro || snap.Interval != domain.IntervalYearly || snap.Status != domain.StatusTrialing {
+			t.Fatalf("unexpected snapshot: %+v writes=%d", snap, writes)
+		}
+	})
+
+	t.Run("missing current_period_end falls back to trial_start and trial_end", func(t *testing.T) {
+		trialStart := time.Now().Add(-12 * time.Hour).Unix()
+		trialEnd := time.Now().Add(60 * time.Hour).Unix()
+		p := stripeMock(t, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprintf(w, `{"id":"sub_no_period","customer":"cus_1","status":"trialing","currency":"","trial_start":%d,"trial_end":%d,"items":{"data":[{"id":"si_1","price":{"id":"price_starter_m","recurring":{"interval":"month"}}}]}}`, trialStart, trialEnd)
+		})
+		p.cfg.SubscriptionPrices[domain.PlanPro][domain.IntervalYearly] = "price_pro_y"
+
+		snap, err := p.GetSubscription(t.Context(), "sub_no_period")
+		if err != nil {
+			t.Fatalf("GetSubscription: %v", err)
+		}
+		if snap.PeriodStart == nil || snap.PeriodStart.Unix() != trialStart || snap.PeriodEnd == nil || snap.PeriodEnd.Unix() != trialEnd {
+			t.Fatalf("trial fallback periods missing: %+v", snap)
+		}
+
+		preview, err := p.PreviewSubscriptionChange(t.Context(), "cus_1", "sub_no_period", domain.SubscriptionPreviewInput{
+			Plan: domain.PlanPro, Interval: domain.IntervalYearly, Mode: domain.ChangeModePeriodEnd,
+		})
+		if err != nil {
+			t.Fatalf("PreviewSubscriptionChange: %v", err)
+		}
+		if preview.Currency != "usd" || preview.CurrentPeriodEnd == nil || preview.CurrentPeriodEnd.Unix() != trialEnd || preview.NextBillingAt == nil || preview.NextBillingAt.Unix() != trialEnd {
+			t.Fatalf("preview missing trial fallback dates/currency: %+v", preview)
+		}
+		if preview.Mode != domain.ChangeModeImmediateProrated || preview.EffectiveAtPeriodEnd {
+			t.Fatalf("trial preview must override period_end mode: %+v", preview)
+		}
+	})
+
+	t.Run("released schedule does not block trialing plan change", func(t *testing.T) {
+		trialEnd := time.Now().Add(48 * time.Hour).Unix()
+		var updates int
+		p := stripeMock(t, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if r.URL.Path != "/v1/subscriptions/sub_sched" {
+				t.Errorf("unexpected path: %s %s", r.Method, r.URL.Path)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			price := "price_starter_m"
+			if r.Method == http.MethodPost {
+				updates++
+				price = "price_pro_m"
+			}
+			fmt.Fprintf(w, `{"id":"sub_sched","customer":"cus_1","status":"trialing","currency":"usd","trial_end":%d,"current_period_end":%d,"schedule":{"id":"sub_sched_1","status":"released"},"items":{"data":[{"id":"si_1","price":{"id":%q,"recurring":{"interval":"month"}}}]}}`, trialEnd, trialEnd, price)
+		})
+
+		snap, err := p.ChangeSubscription(t.Context(), "sub_sched", domain.SubscriptionChangeInput{
+			Plan: domain.PlanPro, Interval: domain.IntervalMonthly, Mode: domain.ChangeModeImmediateProrated,
+		})
+		if err != nil {
+			t.Fatalf("ChangeSubscription with released schedule: %v", err)
+		}
+		if updates != 1 || snap.Plan != domain.PlanPro || snap.ScheduledChange != nil {
+			t.Fatalf("unexpected snapshot: %+v updates=%d", snap, updates)
+		}
+	})
+
+	t.Run("direct ScheduleSubscriptionChange preserves trial_end on current phase", func(t *testing.T) {
+		start := time.Now().Add(-24 * time.Hour).Unix()
+		trialEnd := time.Now().Add(48 * time.Hour).Unix()
+		var gotTrialEnd string
+		p := stripeMock(t, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/v1/subscriptions/sub_trial_sched":
+				fmt.Fprintf(w, `{"id":"sub_trial_sched","customer":"cus_1","status":"trialing","trial_end":%d,"current_period_end":%d,"schedule":"sub_sched_1","items":{"data":[{"id":"si_1","quantity":1,"price":{"id":"price_pro_m","recurring":{"interval":"month"}}}]}}`, trialEnd, trialEnd)
+			case r.Method == http.MethodGet && r.URL.Path == "/v1/subscription_schedules/sub_sched_1":
+				fmt.Fprintf(w, `{"id":"sub_sched_1","status":"active","subscription":"sub_trial_sched","current_phase":{"start_date":%d,"end_date":%d}}`, start, trialEnd)
+			case r.Method == http.MethodPost && r.URL.Path == "/v1/subscription_schedules/sub_sched_1":
+				form := readForm(t, r)
+				gotTrialEnd = form.Get("phases[0][trial_end]")
+				fmt.Fprintf(w, `{"id":"sub_sched_1","status":"active","subscription":"sub_trial_sched","current_phase":{"start_date":%d,"end_date":%d}}`, start, trialEnd)
+			default:
+				t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+				w.WriteHeader(http.StatusNotFound)
+			}
+		})
+
+		if _, err := p.ScheduleSubscriptionChange(t.Context(), "sub_trial_sched", domain.SubscriptionChangeInput{
+			Plan: domain.PlanStarter, Interval: domain.IntervalMonthly, Mode: domain.ChangeModePeriodEnd,
+		}); err != nil {
+			t.Fatalf("ScheduleSubscriptionChange: %v", err)
+		}
+		if gotTrialEnd != fmt.Sprint(trialEnd) {
+			t.Fatalf("phases[0][trial_end] = %q, want %d", gotTrialEnd, trialEnd)
+		}
+	})
+}

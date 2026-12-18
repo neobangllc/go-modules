@@ -124,12 +124,15 @@ type PortalSessionResult struct {
 
 // InvoiceItem is a provider-agnostic invoice line.
 type InvoiceItem struct {
-	ID        string
-	AmountUSD float64
-	Status    string
-	Period    string // YYYY-MM
-	PDFURL    string
-	CreatedAt time.Time
+	ID               string    `json:"ID"`
+	AmountUSD        float64   `json:"AmountUSD"`
+	AmountPaid       int64     `json:"AmountPaid"`
+	AmountRemaining  int64     `json:"AmountRemaining"`
+	Status           string    `json:"Status"`
+	Period           string    `json:"Period"` // YYYY-MM
+	PDFURL           string    `json:"PDFURL"`
+	HostedInvoiceURL string    `json:"HostedInvoiceURL,omitempty"`
+	CreatedAt        time.Time `json:"CreatedAt"`
 }
 
 // ScheduledChange describes the next scheduled billing phase.

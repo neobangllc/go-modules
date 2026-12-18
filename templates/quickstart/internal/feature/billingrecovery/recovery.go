@@ -80,9 +80,10 @@ func Run(ctx context.Context, db *gorm.DB, m *billing.Module) error {
 	if state.Until.IsZero() {
 		state.Until = now.Add(-time.Minute)
 	}
-	// Refresh canonical dates/status even if an original callback was incomplete.
-	var subscriptions []domain.BillingSubscription
-	if err := db.WithContext(ctx).Where("provider = ? AND id > ? AND provider_subscription_id <> ?", key, state.SnapshotCursor, "").Order("id ASC").Limit(10).Find(&subscriptions).Error; err != nil {
+	// Refresh canonical dates/status with priority for incomplete active rows
+	// and recently updated non-terminal subscriptions, skipping terminal rows.
+	subscriptions, nextCursor, err := selectSubscriptionsForRefresh(ctx, db, key, state.SnapshotCursor, now)
+	if err != nil {
 		return err
 	}
 	for _, row := range subscriptions {
@@ -94,11 +95,8 @@ func Run(ctx context.Context, db *gorm.DB, m *billing.Module) error {
 		if err != nil {
 			failures = append(failures, fmt.Errorf("refresh subscription %s: %w", row.ProviderSubscriptionID, err))
 		}
-		state.SnapshotCursor = row.ID
 	}
-	if len(subscriptions) < 10 {
-		state.SnapshotCursor = 0
-	}
+	state.SnapshotCursor = nextCursor
 	if err := owned().Updates(map[string]any{"until": state.Until, "retry_cursor": state.RetryCursor, "snapshot_cursor": state.SnapshotCursor}).Error; err != nil {
 		return err
 	}
@@ -128,4 +126,92 @@ func Run(ctx context.Context, db *gorm.DB, m *billing.Module) error {
 	}
 	err = owned().Updates(map[string]any{"from": state.From, "until": state.Until, "cursor": state.Cursor, "retry_cursor": state.RetryCursor, "snapshot_cursor": state.SnapshotCursor, "lease_until": now}).Error
 	return errors.Join(append(failures, err)...)
+}
+
+const (
+	maxSubscriptionRefreshes   = 20
+	maxRecentSubscriptionBatch = 10
+	recentSubscriptionLookback = 15 * time.Minute
+)
+
+// selectSubscriptionsForRefresh builds a bounded refresh batch in priority order:
+//  1. Active, trialing, or canceling subscriptions missing period_end.
+//  2. Recently updated non-terminal subscriptions (capped so sweep rows are not starved).
+//  3. Cursor sweep over remaining non-terminal subscriptions.
+//
+// Terminal subscriptions (canceled, incomplete_expired) are excluded so they
+// never consume refresh capacity. Only the cursor sweep tier advances cursor.
+func selectSubscriptionsForRefresh(ctx context.Context, db *gorm.DB, provider string, cursor uint, now time.Time) ([]domain.BillingSubscription, uint, error) {
+	activeStatuses := []string{
+		string(domain.StatusActive),
+		string(domain.StatusTrialing),
+		string(domain.StatusCanceling),
+	}
+	terminalStatuses := []string{
+		string(domain.StatusCanceled),
+		string(domain.StatusIncompleteExpired),
+	}
+
+	selected := make([]domain.BillingSubscription, 0, maxSubscriptionRefreshes)
+	seen := make([]uint, 0, maxSubscriptionRefreshes)
+	appendRows := func(rows []domain.BillingSubscription) {
+		for _, r := range rows {
+			selected = append(selected, r)
+			seen = append(seen, r.ID)
+		}
+	}
+
+	// Tier 1: broken active/trialing/canceling rows missing period_end.
+	var missingPeriod []domain.BillingSubscription
+	if err := db.WithContext(ctx).
+		Where("provider = ? AND provider_subscription_id <> ? AND status IN ? AND period_end IS NULL",
+			provider, "", activeStatuses).
+		Order("updated_at DESC, id ASC").
+		Limit(maxSubscriptionRefreshes).
+		Find(&missingPeriod).Error; err != nil {
+		return nil, cursor, err
+	}
+	appendRows(missingPeriod)
+
+	// Tier 2: recently updated non-terminal subscriptions.
+	if remaining := maxSubscriptionRefreshes - len(selected); remaining > 0 {
+		recentLimit := remaining
+		if recentLimit > maxRecentSubscriptionBatch {
+			recentLimit = maxRecentSubscriptionBatch
+		}
+		q := db.WithContext(ctx).
+			Where("provider = ? AND provider_subscription_id <> ? AND status NOT IN ? AND updated_at >= ?",
+				provider, "", terminalStatuses, now.Add(-recentSubscriptionLookback))
+		if len(seen) > 0 {
+			q = q.Where("id NOT IN ?", seen)
+		}
+		var recent []domain.BillingSubscription
+		if err := q.Order("updated_at DESC, id ASC").Limit(recentLimit).Find(&recent).Error; err != nil {
+			return nil, cursor, err
+		}
+		appendRows(recent)
+	}
+
+	// Tier 3: cursor sweep over remaining non-terminal subscriptions.
+	nextCursor := cursor
+	if remaining := maxSubscriptionRefreshes - len(selected); remaining > 0 {
+		q := db.WithContext(ctx).
+			Where("provider = ? AND provider_subscription_id <> ? AND status NOT IN ? AND id > ?",
+				provider, "", terminalStatuses, cursor)
+		if len(seen) > 0 {
+			q = q.Where("id NOT IN ?", seen)
+		}
+		var sweep []domain.BillingSubscription
+		if err := q.Order("id ASC").Limit(remaining).Find(&sweep).Error; err != nil {
+			return nil, cursor, err
+		}
+		appendRows(sweep)
+		if len(sweep) < remaining {
+			nextCursor = 0
+		} else if len(sweep) > 0 {
+			nextCursor = sweep[len(sweep)-1].ID
+		}
+	}
+
+	return selected, nextCursor, nil
 }

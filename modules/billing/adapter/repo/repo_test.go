@@ -461,6 +461,220 @@ func TestSubscriptionRepoEqualTimestampPrefersSafeState(t *testing.T) {
 	}
 }
 
+func TestSubscriptionRepoIncompleteSnapshotDoesNotClearPeriodOrCancelFlags(t *testing.T) {
+	db := newBillingRepoTestDB(t)
+	ctx := context.Background()
+	repo := NewSubscriptionRepo(db)
+	userID := "u-preserve-period"
+
+	pStart := time.Unix(1765000000, 0).UTC()
+	pEnd := time.Unix(1767592000, 0).UTC()
+	cancelAt := time.Unix(1767000000, 0).UTC()
+
+	// Complete canceling snapshot arrives first at T-1.
+	applied, err := repo.UpsertSnapshot(ctx, userID, "stripe", billingdomain.SubscriptionSnapshot{
+		ProviderCustomerID:     "cus_1",
+		ProviderSubscriptionID: "sub_1",
+		ProviderPriceID:        "price_pro_m",
+		ProviderProductID:      "prod_pro",
+		ProductType:            billingdomain.ProductSubscription,
+		Plan:                   billingdomain.PlanPro,
+		Interval:               billingdomain.IntervalMonthly,
+		Status:                 billingdomain.StatusCanceling,
+		CancelAtPeriodEnd:      true,
+		PeriodStart:            &pStart,
+		PeriodEnd:              &pEnd,
+		CancelEffectiveAt:      &cancelAt,
+	}, time.Unix(200, 0), "evt_complete")
+	if err != nil || !applied {
+		t.Fatalf("complete upsert applied=%t err=%v", applied, err)
+	}
+
+	// Newer incomplete snapshot (missing period_start/period_end/cancel flags)
+	// arrives at T for the SAME subscription: must not wipe dates or cancel state.
+	applied, err = repo.UpsertSnapshot(ctx, userID, "stripe", billingdomain.SubscriptionSnapshot{
+		ProviderCustomerID:     "cus_1",
+		ProviderSubscriptionID: "sub_1",
+		ProviderPriceID:        "price_pro_m",
+		ProductType:            billingdomain.ProductSubscription,
+		Plan:                   billingdomain.PlanPro,
+		Interval:               billingdomain.IntervalMonthly,
+		Status:                 billingdomain.StatusActive,
+	}, time.Unix(202, 0), "evt_checkout_incomplete")
+	if err != nil || !applied {
+		t.Fatalf("incomplete upsert applied=%t err=%v", applied, err)
+	}
+	got, err := repo.FindByUser(ctx, userID)
+	if err != nil {
+		t.Fatalf("FindByUser: %v", err)
+	}
+	if got.PeriodStart == nil || !got.PeriodStart.Equal(pStart) {
+		t.Fatalf("period_start cleared: %v, want %v", got.PeriodStart, pStart)
+	}
+	if got.PeriodEnd == nil || !got.PeriodEnd.Equal(pEnd) {
+		t.Fatalf("period_end cleared: %v, want %v", got.PeriodEnd, pEnd)
+	}
+	if !got.CancelAtPeriodEnd || got.CancelEffectiveAt == nil || !got.CancelEffectiveAt.Equal(cancelAt) {
+		t.Fatalf("cancel flags cleared by incomplete snapshot: %+v", got)
+	}
+	if got.ProviderProductID != "prod_pro" {
+		t.Fatalf("provider_product_id cleared: %q", got.ProviderProductID)
+	}
+
+	// Full reactivation snapshot (with period_end set) MUST clear cancel flags.
+	applied, err = repo.UpsertSnapshot(ctx, userID, "stripe", billingdomain.SubscriptionSnapshot{
+		ProviderCustomerID:     "cus_1",
+		ProviderSubscriptionID: "sub_1",
+		ProviderPriceID:        "price_pro_m",
+		ProviderProductID:      "prod_pro",
+		ProductType:            billingdomain.ProductSubscription,
+		Plan:                   billingdomain.PlanPro,
+		Interval:               billingdomain.IntervalMonthly,
+		Status:                 billingdomain.StatusActive,
+		CancelAtPeriodEnd:      false,
+		PeriodStart:            &pStart,
+		PeriodEnd:              &pEnd,
+		CancelEffectiveAt:      nil,
+	}, time.Unix(210, 0), "evt_reactivated")
+	if err != nil || !applied {
+		t.Fatalf("reactivation upsert applied=%t err=%v", applied, err)
+	}
+	got, err = repo.FindByUser(ctx, userID)
+	if err != nil {
+		t.Fatalf("FindByUser after reactivation: %v", err)
+	}
+	if got.CancelAtPeriodEnd || got.CancelEffectiveAt != nil {
+		t.Fatalf("full reactivation did not clear cancel state: %+v", got)
+	}
+
+	// A brand new subscription ID MUST NOT inherit dates from the previous subscription.
+	applied, err = repo.UpsertSnapshot(ctx, userID, "stripe", billingdomain.SubscriptionSnapshot{
+		ProviderCustomerID:     "cus_1",
+		ProviderSubscriptionID: "sub_2",
+		ProviderPriceID:        "price_starter_m",
+		ProductType:            billingdomain.ProductSubscription,
+		Plan:                   billingdomain.PlanStarter,
+		Interval:               billingdomain.IntervalMonthly,
+		Status:                 billingdomain.StatusActive,
+	}, time.Unix(300, 0), "evt_new_sub")
+	if err != nil || !applied {
+		t.Fatalf("new sub upsert applied=%t err=%v", applied, err)
+	}
+	got, err = repo.FindByUser(ctx, userID)
+	if err != nil {
+		t.Fatalf("FindByUser after new sub: %v", err)
+	}
+	if got.ProviderSubscriptionID != "sub_2" || got.PeriodStart != nil || got.PeriodEnd != nil {
+		t.Fatalf("new subscription inherited old dates: %+v", got)
+	}
+}
+
+func TestSubscriptionRepoStaleEventBackfillsMissingPeriodEndWithoutRegressingStatus(t *testing.T) {
+	db := newBillingRepoTestDB(t)
+	ctx := context.Background()
+	repo := NewSubscriptionRepo(db)
+	userID := "u-gap-fill"
+
+	pStart := time.Unix(1765000000, 0).UTC()
+	pEnd := time.Unix(1767592000, 0).UTC()
+
+	// Newer checkout fallback arrives first at T with status=active and PeriodEnd=nil.
+	applied, err := repo.UpsertSnapshot(ctx, userID, "stripe", billingdomain.SubscriptionSnapshot{
+		ProviderCustomerID:     "cus_gap",
+		ProviderSubscriptionID: "sub_gap",
+		ProviderPriceID:        "price_pro_m",
+		ProductType:            billingdomain.ProductSubscription,
+		Plan:                   billingdomain.PlanPro,
+		Interval:               billingdomain.IntervalMonthly,
+		Status:                 billingdomain.StatusActive,
+	}, time.Unix(203, 0), "evt_checkout_T")
+	if err != nil || !applied {
+		t.Fatalf("checkout upsert applied=%t err=%v", applied, err)
+	}
+
+	// Stale subscription.created arrives at T-3 with status=incomplete and period dates.
+	applied, err = repo.UpsertSnapshot(ctx, userID, "stripe", billingdomain.SubscriptionSnapshot{
+		ProviderCustomerID:     "cus_gap",
+		ProviderSubscriptionID: "sub_gap",
+		ProviderPriceID:        "price_pro_m",
+		ProviderProductID:      "prod_pro",
+		Plan:                   billingdomain.PlanPro,
+		Interval:               billingdomain.IntervalMonthly,
+		Status:                 billingdomain.StatusIncomplete,
+		PeriodStart:            &pStart,
+		PeriodEnd:              &pEnd,
+	}, time.Unix(200, 0), "evt_created_Tminus3")
+	if err != nil || !applied {
+		t.Fatalf("gap-fill upsert applied=%t err=%v", applied, err)
+	}
+
+	got, err := repo.FindByUser(ctx, userID)
+	if err != nil {
+		t.Fatalf("FindByUser: %v", err)
+	}
+	if got.Status != string(billingdomain.StatusActive) {
+		t.Fatalf("status regressed to %q, want active", got.Status)
+	}
+	if got.SnapshotEventID != "evt_checkout_T" || got.SnapshotOccurredAt == nil || got.SnapshotOccurredAt.Unix() != 203 {
+		t.Fatalf("version metadata regressed: event=%q at=%v", got.SnapshotEventID, got.SnapshotOccurredAt)
+	}
+	if got.PeriodStart == nil || !got.PeriodStart.Equal(pStart) || got.PeriodEnd == nil || !got.PeriodEnd.Equal(pEnd) {
+		t.Fatalf("periods not backfilled: start=%v end=%v", got.PeriodStart, got.PeriodEnd)
+	}
+	if got.ProviderProductID != "prod_pro" {
+		t.Fatalf("blank provider_product_id not backfilled: %q", got.ProviderProductID)
+	}
+}
+
+type dryRunConnPool struct{}
+
+func (dryRunConnPool) PrepareContext(context.Context, string) (*sql.Stmt, error) { return nil, nil }
+func (dryRunConnPool) ExecContext(context.Context, string, ...any) (sql.Result, error) {
+	return nil, nil
+}
+func (dryRunConnPool) QueryContext(context.Context, string, ...any) (*sql.Rows, error) {
+	return nil, nil
+}
+func (dryRunConnPool) QueryRowContext(context.Context, string, ...any) *sql.Row { return nil }
+
+func TestSubscriptionRepoUpsertSnapshotPostgreSQLSQLSyntax(t *testing.T) {
+	db, err := gorm.Open(postgres.New(postgres.Config{
+		Conn:                 dryRunConnPool{},
+		PreferSimpleProtocol: true,
+	}), &gorm.Config{DryRun: true, DisableAutomaticPing: true})
+	if err != nil {
+		t.Fatalf("open dry-run postgres: %v", err)
+	}
+	end := time.Unix(1767592000, 0).UTC()
+	var capturedSQL string
+	if err := db.Callback().Create().After("gorm:create").Register("capture_sql", func(tx *gorm.DB) {
+		capturedSQL = tx.Statement.SQL.String()
+	}); err != nil {
+		t.Fatalf("register callback: %v", err)
+	}
+	r := NewSubscriptionRepo(db)
+	if _, err := r.UpsertSnapshot(context.Background(), "u-dry", "stripe", billingdomain.SubscriptionSnapshot{
+		ProviderSubscriptionID: "sub_dry",
+		Plan:                   billingdomain.PlanPro,
+		Status:                 billingdomain.StatusActive,
+		PeriodEnd:              &end,
+	}, time.Unix(200, 0), "evt_dry"); err != nil {
+		t.Fatalf("dry-run postgres UpsertSnapshot error: %v", err)
+	}
+	for _, want := range []string{
+		`ON CONFLICT`,
+		`DO UPDATE SET`,
+		`COALESCE(excluded.period_end, billing_subscriptions.period_end)`,
+		`billing_subscriptions.period_end IS NULL`,
+		`excluded.period_end IS NOT NULL`,
+		`$1`,
+	} {
+		if !strings.Contains(capturedSQL, want) {
+			t.Fatalf("generated PostgreSQL upsert SQL missing %q:\n%s", want, capturedSQL)
+		}
+	}
+}
+
 func TestUserResolverUsesBillingTablesThenEmailFallback(t *testing.T) {
 	db := newBillingRepoTestDB(t)
 	ctx := context.Background()

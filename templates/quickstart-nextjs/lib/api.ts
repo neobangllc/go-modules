@@ -101,10 +101,13 @@ export type SubscriptionPreview = {
 export type InvoiceItem = {
   id: string;
   amount_usd: number;
+  amount_paid?: number;
+  amount_remaining?: number;
   status: string;
   period: string;
   pdfurl?: string;
   pdf_url?: string;
+  hosted_invoice_url?: string;
   created_at: string;
 };
 
@@ -433,9 +436,12 @@ export async function listInvoices(token: string, page = 1, limit = 10): Promise
     items: Array<{
       ID: string;
       AmountUSD: number;
+      AmountPaid?: number;
+      AmountRemaining?: number;
       Status: string;
       Period: string;
       PDFURL?: string;
+      HostedInvoiceURL?: string;
       CreatedAt: string;
     }>;
     total: number;
@@ -453,9 +459,12 @@ export async function listInvoices(token: string, page = 1, limit = 10): Promise
     items: data.items.map((item) => ({
       id: item.ID,
       amount_usd: item.AmountUSD,
+      ...(item.AmountPaid !== undefined ? { amount_paid: item.AmountPaid } : {}),
+      ...(item.AmountRemaining !== undefined ? { amount_remaining: item.AmountRemaining } : {}),
       status: item.Status,
       period: item.Period,
       pdf_url: item.PDFURL,
+      ...(item.HostedInvoiceURL !== undefined ? { hosted_invoice_url: item.HostedInvoiceURL } : {}),
       created_at: item.CreatedAt
     }))
   };
