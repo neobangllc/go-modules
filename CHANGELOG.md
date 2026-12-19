@@ -5,21 +5,62 @@ package's `CHANGELOG.md`; versioning rules are in [VERSIONING.md](VERSIONING.md)
 
 ## [Unreleased]
 
+## [v0.3.2] — 2026-12-19
+
+Auth and billing fixes, additive billing capabilities, and quickstart-nextjs
+updates. No breaking public API, database, or configuration changes; upgrade
+with `go get github.com/brizenchi/go-modules@v0.3.2`.
+
 ### Added
 
+- `modules/billing`: support ending an active free trial early and starting
+  paid billing immediately (`POST /api/v1/stripe/subscription/end-trial` and
+  `/end-trial/preview`, optional `port.TrialEnder`,
+  `domain.ErrSubscriptionNotTrialing`, additive `SubscriptionSnapshot.TrialEnd`
+  and `event.TrialConverted` invoice metadata) (#69).
+- `modules/billing`: `domain.ErrAccountNotFound` (#65), optional
+  `port.SubscriptionReader`, and `domain.InvoiceItem` fields `AmountPaid`,
+  `AmountRemaining`, and `HostedInvoiceURL` (#68).
 - `templates/quickstart-nextjs`: `NEXT_PUBLIC_ADMIN_ONLY=true` deploys only the
   admin console, at the root of its own domain (`/users` instead of
   `/admin/users`; old `/admin/*` links redirect). Public and customer pages are
   not served and every response is `noindex`. `NEXT_PUBLIC_WEBSITE_URL` points
   the console's website links at the product site. Off by default; existing
-  deployments are unchanged.
+  deployments are unchanged (#50).
 - `templates/quickstart-nextjs`: `NEXT_PUBLIC_ADMIN_COSTS_ENABLED=true` enables
   a native `Costs` (`/costs` in admin-only mode, `/admin/costs` on full sites)
   administrator section wired to `/api/v1/admin/costs/*`, including KPI summary
   cards, account/conversation/report/monitor breakdowns with run & external data
   call inspection, and an interactive model pricing editor with historical cost
   recalculation. Off by default; existing deployments keep the original 5-item
-  admin sidebar and return 404 for `/costs`.
+  admin sidebar and return 404 for `/costs` (#56, #62, #63).
+
+### Changed
+
+- `modules/billing`: reset the billing cycle immediately
+  (`ChangeModeImmediateResetCycle`, `billing_cycle_anchor=now`) for
+  same-interval tier upgrades (monthly → monthly and yearly → yearly) with
+  unused-time credit applied to the new invoice, and clamp negative upcoming
+  invoice `amount_due` previews to `0` (#61).
+- `templates/quickstart-nextjs`: upgraded to React 19 (#37) and Next.js 16
+  (#39). The frontend is copied, not imported, so existing products update in
+  their own copy.
+
+### Fixed
+
+- `modules/auth`: `adapter/google` `(*Provider).AuthorizeURL` no longer
+  hardcodes `access_type=offline` and `prompt=consent`, defaulting to
+  `prompt=select_account` unless `prompt` is explicitly provided via `extra`
+  (#66).
+- `modules/billing`: map missing host accounts in `CustomerStore.LoadCustomer`
+  and `UserResolver.Resolve` to `domain.ErrAccountNotFound` and respond with
+  HTTP 401 Unauthorized instead of HTTP 500 on authenticated billing endpoints
+  (#65).
+- `modules/billing`: populate full subscription snapshots on
+  `checkout.session.completed`, prevent incomplete or out-of-order webhook
+  events from overwriting existing period/cancellation fields, report billed
+  amounts for unpaid invoices with bounded Stripe listing, and harden trialing
+  subscription change/preview edge cases (#68).
 
 ## [v0.3.1] — 2026-11-30
 
