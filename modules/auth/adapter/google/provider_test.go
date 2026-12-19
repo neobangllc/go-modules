@@ -159,14 +159,100 @@ func TestProvider_CustomStateTTLIsApplied(t *testing.T) {
 
 func TestProvider_AuthorizeURL(t *testing.T) {
 	p := newTestProvider(t)
-	state, _ := p.IssueState()
-	url, err := p.AuthorizeURL(state, nil)
+	state, err := p.IssueState()
 	if err != nil {
 		t.Fatal(err)
 	}
-	mustContain(t, url, "client_id=cid")
-	mustContain(t, url, "redirect_uri=")
-	mustContain(t, url, "state="+state[:20]) // partial match — query encoded
+
+	t.Run("defaults to select_account without offline access or consent prompt", func(t *testing.T) {
+		rawURL, err := p.AuthorizeURL(state, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		parsed, err := url.Parse(rawURL)
+		if err != nil {
+			t.Fatalf("url.Parse(%q): %v", rawURL, err)
+		}
+		q := parsed.Query()
+		if got := q.Get("client_id"); got != "cid" {
+			t.Errorf("client_id = %q, want %q", got, "cid")
+		}
+		if got := q.Get("redirect_uri"); got != "https://app/cb" {
+			t.Errorf("redirect_uri = %q, want %q", got, "https://app/cb")
+		}
+		if got := q.Get("response_type"); got != "code" {
+			t.Errorf("response_type = %q, want %q", got, "code")
+		}
+		if got := q.Get("scope"); got != defaultScope {
+			t.Errorf("scope = %q, want %q", got, defaultScope)
+		}
+		if got := q.Get("state"); got != state {
+			t.Errorf("state = %q, want %q", got, state)
+		}
+		if got := q["prompt"]; len(got) != 1 || got[0] != "select_account" {
+			t.Errorf("prompt = %q, want [select_account]", got)
+		}
+		if q.Has("access_type") {
+			t.Errorf("access_type = %q, want absent", q["access_type"])
+		}
+	})
+
+	t.Run("preserves extra params while keeping default prompt", func(t *testing.T) {
+		rawURL, err := p.AuthorizeURL(state, url.Values{"login_hint": {"alice@example.com"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		parsed, err := url.Parse(rawURL)
+		if err != nil {
+			t.Fatalf("url.Parse(%q): %v", rawURL, err)
+		}
+		q := parsed.Query()
+		if got := q["prompt"]; len(got) != 1 || got[0] != "select_account" {
+			t.Errorf("prompt = %q, want [select_account]", got)
+		}
+		if got := q.Get("login_hint"); got != "alice@example.com" {
+			t.Errorf("login_hint = %q, want %q", got, "alice@example.com")
+		}
+		if q.Has("access_type") {
+			t.Errorf("access_type = %q, want absent", q["access_type"])
+		}
+	})
+
+	t.Run("allows extra params to override prompt and set access_type", func(t *testing.T) {
+		rawURL, err := p.AuthorizeURL(state, url.Values{
+			"prompt":      {"consent"},
+			"access_type": {"offline"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		parsed, err := url.Parse(rawURL)
+		if err != nil {
+			t.Fatalf("url.Parse(%q): %v", rawURL, err)
+		}
+		q := parsed.Query()
+		if got := q["prompt"]; len(got) != 1 || got[0] != "consent" {
+			t.Errorf("prompt = %q, want [consent]", got)
+		}
+		if got := q["access_type"]; len(got) != 1 || got[0] != "offline" {
+			t.Errorf("access_type = %q, want [offline]", got)
+		}
+	})
+
+	t.Run("allows extra params to suppress prompt", func(t *testing.T) {
+		rawURL, err := p.AuthorizeURL(state, url.Values{"prompt": nil})
+		if err != nil {
+			t.Fatal(err)
+		}
+		parsed, err := url.Parse(rawURL)
+		if err != nil {
+			t.Fatalf("url.Parse(%q): %v", rawURL, err)
+		}
+		q := parsed.Query()
+		if q.Has("prompt") {
+			t.Errorf("prompt = %q, want absent when explicitly cleared", q["prompt"])
+		}
+	})
 }
 
 func TestProvider_ExchangeNormalizesCallbackErrors(t *testing.T) {
@@ -234,12 +320,5 @@ func TestProvider_FetchUserInfoAcceptsVerifiedEmail(t *testing.T) {
 	}
 	if info.Email != "owner@example.com" {
 		t.Fatalf("email=%q", info.Email)
-	}
-}
-
-func mustContain(t *testing.T, haystack, needle string) {
-	t.Helper()
-	if !strings.Contains(haystack, needle) {
-		t.Errorf("expected %q in %q", needle, haystack)
 	}
 }
