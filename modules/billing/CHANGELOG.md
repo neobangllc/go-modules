@@ -7,6 +7,8 @@ top-level [VERSIONING.md](../../VERSIONING.md).
 
 ## [Unreleased]
 
+## [v0.3.2] — 2026-12-19
+
 ### Added
 
 - Support ending an active free trial early and starting paid billing immediately:

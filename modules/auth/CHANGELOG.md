@@ -7,6 +7,8 @@ top-level [VERSIONING.md](../../VERSIONING.md).
 
 ## [Unreleased]
 
+## [v0.3.2] — 2026-12-19
+
 ### Fixed
 
 - `adapter/google`: `(*Provider).AuthorizeURL` no longer hardcodes
