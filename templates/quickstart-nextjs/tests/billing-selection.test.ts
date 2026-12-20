@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { accountSubscription } from "./fixtures/subscription";
 import { billingPlaceholderState, billingSelectionPath, initialBillingSection, isBillingIntentAvailable } from "../lib/billing-selection";
 
 const billing = {
@@ -46,12 +47,13 @@ test("one-time selection replaces subscription parameters and unavailable choice
 });
 
 test("billing disclosure follows the incoming purchase intent before account defaults", () => {
-  assert.equal(initialBillingSection({ product: "credits" }, { plan: "free", status: "inactive" }), "credits");
-  assert.equal(initialBillingSection({ product: "lifetime" }, { plan: "pro", status: "active" }), "plans");
-  assert.equal(initialBillingSection({ product: "subscription", plan: "pro", interval: "yearly" }, { plan: "pro", status: "active" }), "plans");
-  assert.equal(initialBillingSection(null, { plan: "free", status: "inactive" }), "plans");
-  assert.equal(initialBillingSection(null, { plan: "pro", status: "active" }), null);
-  assert.equal(initialBillingSection(null, { plan: "lifetime", status: "active" }), null);
+  assert.equal(initialBillingSection({ product: "credits" }, accountSubscription("free")), "credits");
+  assert.equal(initialBillingSection({ product: "lifetime" }, accountSubscription("active")), "plans");
+  assert.equal(initialBillingSection({ product: "subscription", plan: "pro", interval: "yearly" }, accountSubscription("active")), "plans");
+  assert.equal(initialBillingSection(null, accountSubscription("free")), "plans");
+  assert.equal(initialBillingSection(null, accountSubscription("active")), null);
+  assert.equal(initialBillingSection(null, accountSubscription("past_due")), null);
+  assert.equal(initialBillingSection(null, accountSubscription("free", { entitled_plan: "lifetime" })), null);
   assert.equal(initialBillingSection(null, undefined), null);
 });
 

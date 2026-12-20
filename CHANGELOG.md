@@ -7,6 +7,18 @@ package's `CHANGELOG.md`; versioning rules are in [VERSIONING.md](VERSIONING.md)
 
 ### Changed
 
+- `templates/quickstart`: `GET /account/membership` also returns `subscription`,
+  the account's subscription state (`free` / `trialing` / `trial_canceled` /
+  `active` / `active_canceled` / `past_due`, the plan in force, dates, a
+  pending payment, the unpaid invoice's payment page and the allowed actions).
+  `membership.Evaluate` and it share one rule (`membership.StandingOf`).
+- `templates/quickstart-nextjs`: `lib/billing-state.ts`, `lib/billing-presentation.ts`,
+  `lib/billing-selection.ts` and `lib/pricing-checkout.ts` read that object
+  (`AccountSubscription`) instead of Stripe's raw status, the same files as
+  NichePop's frontend. The pricing and billing pages pass it.
+
+### Changed
+
 - `modules/billing`: stored subscription status keeps Stripe's value (no more
   `canceling`; the cancellation is `cancel_at_period_end`); ending a trial early
   no longer ends the trial when the payment fails (`pending_if_incomplete`);

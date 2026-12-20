@@ -1,6 +1,6 @@
 import type { SubscriptionPreview, SubscriptionView } from "./api";
-import { hasOngoingRecurringSubscription, subscriptionUpgradeAction } from "./billing-state";
-import { subscriptionChangeBlocker, subscriptionPlanIntent, type SubscriptionPlanAction, type SubscriptionSelection } from "./subscription-change";
+import { canSubscription, isOngoingSubscription, subscriptionUpgradeAction, type AccountSubscription, type SubscriptionState } from "./billing-state";
+import { subscriptionChangeBlocker, type SubscriptionPlanAction, type SubscriptionSelection } from "./subscription-change";
 import type { RequestFailure } from "./request-state";
 
 type Text = { en: string; zh: string };
@@ -28,8 +28,9 @@ export const cancelPlanChangeText = {
   successBody: { en: "Your current plan and renewal date are unchanged.", zh: "当前套餐及续费日期保持不变。" }
 } satisfies Record<string, Text>;
 
-export function subscriptionRestrictionText(blocker: ReturnType<typeof subscriptionChangeBlocker>): Text | null {
+export function subscriptionRestrictionText(blocker: ReturnType<typeof subscriptionChangeBlocker> | "overdue"): Text | null {
   return blocker ? {
+    overdue: { en: "Your last payment did not go through. Complete it in billing before choosing a plan.", zh: "上次付款没有成功，请先在订阅与账单里完成付款，再选择套餐。" },
     payment: { en: "Complete the pending payment before changing plans.", zh: "完成待付款后，才可更改套餐。" },
     scheduled: { en: "Cancel the scheduled change before confirming another plan.", zh: "确认其他套餐前，请先撤销当前预约变更。" },
     cancellation: { en: "Renewal is canceled. Resume renewal before confirming a plan change.", zh: "已取消续费，请先恢复续费，再确认套餐变更。" },
@@ -37,12 +38,13 @@ export function subscriptionRestrictionText(blocker: ReturnType<typeof subscript
   }[blocker] : null;
 }
 
-export function isEndedSubscription(subscription: SubscriptionView | null): boolean {
-  return Boolean(subscription && !["free", "lifetime", ""].includes(subscription.plan) && !hasOngoingRecurringSubscription(subscription));
+/** Subscribed before and ended since: buying again is "subscribe again", with no trial. */
+export function isEndedSubscription(subscription: AccountSubscription | null | undefined): boolean {
+  return Boolean(subscription && subscription.state === "free" && subscription.has_subscribed);
 }
 
-export function lifetimePurchaseAction(subscription: SubscriptionView | null): "owned" | "buy" {
-  return subscription?.plan === "lifetime" ? "owned" : "buy";
+export function lifetimePurchaseAction(subscription: AccountSubscription | null | undefined): "owned" | "buy" {
+  return (subscription?.entitled_plan || "").trim().toLowerCase() === "lifetime" ? "owned" : "buy";
 }
 
 export function planActionText(action: SubscriptionPlanAction, name: string, _interval: string, ended = false): Text {
@@ -58,14 +60,46 @@ export function planActionText(action: SubscriptionPlanAction, name: string, _in
   }
 }
 
+const planRanks: Record<string, number> = { starter: 1, pro: 2, premium: 3 };
+
+/**
+ * What a plan card's button does, from the account's subscription only: buy it (no ongoing
+ * subscription), the current plan, keep it against a scheduled change, change to it, or Plan &
+ * billing (a payment is due or pending, renewal is canceled, or the plans cannot be compared).
+ * An overdue subscription is no plan's "current": the account is on the free plan until it is paid.
+ */
+export function accountPlanIntent(selection: SubscriptionSelection, subscription: AccountSubscription | null | undefined, scheduled?: SubscriptionView["scheduled_change"]): SubscriptionPlanAction {
+  if ((subscription?.entitled_plan || "").trim().toLowerCase() === "lifetime") return "lifetime";
+  if (subscription?.state === "past_due") return "manage";
+  if (!subscription || !isOngoingSubscription(subscription)) return "subscribe";
+  const same = subscription.plan === selection.plan && subscription.interval === selection.interval;
+  if (same) return scheduled && canSubscription(subscription, "change_plan") ? "keep" : "current";
+  if (!canSubscription(subscription, "change_plan")) return "manage";
+  const from = planRanks[subscription.plan || ""];
+  const to = planRanks[selection.plan];
+  if (!from || !to) return "manage";
+  return to > from ? "upgrade" : to < from ? "downgrade" : "interval";
+}
+
+/**
+ * Why a plan cannot be bought or changed to now, from the account's subscription: overdue (pay first),
+ * a pending payment, or renewal canceled (resume first). Null when nothing stands in the way.
+ */
+export function accountPlanRestriction(subscription: AccountSubscription | null | undefined): "overdue" | "payment" | "cancellation" | null {
+  if (!subscription) return null;
+  if (subscription.state === "past_due") return "overdue";
+  if (subscription.pending_payment) return "payment";
+  if (isOngoingSubscription(subscription) && !canSubscription(subscription, "change_plan") && canSubscription(subscription, "resume")) return "cancellation";
+  return null;
+}
+
 /** A scheduled purchase is distinct from the active tier and the interval being browsed. */
-export function pricingPlanPresentation(selection: SubscriptionSelection, name: string, subscription: SubscriptionView | null) {
-  const current = hasOngoingRecurringSubscription(subscription) && subscription?.plan === selection.plan;
-  const schedule = subscriptionChangeBlocker(subscription) === "scheduled" ? subscription?.scheduled_change : null;
+export function pricingPlanPresentation(selection: SubscriptionSelection, name: string, subscription: AccountSubscription | null, schedule?: SubscriptionView["scheduled_change"]) {
+  const current = isOngoingSubscription(subscription) && subscription?.plan === selection.plan;
   const upcoming = Boolean(schedule && schedule.plan === selection.plan);
   const scheduled = upcoming && schedule?.billing_cycle === selection.interval;
   const currentOffer = current && !scheduled;
-  const cycle = scheduled ? schedule?.billing_cycle : current ? subscription?.billing_cycle : upcoming ? schedule?.billing_cycle : null;
+  const cycle = scheduled ? schedule?.billing_cycle : current ? subscription?.interval : upcoming ? schedule?.billing_cycle : null;
   let badge: Text | null = currentOffer ? billingText.current : upcoming ? { en: "Upcoming plan", zh: "下期套餐" } : null;
   if (badge && cycle !== selection.interval && (cycle === "monthly" || cycle === "yearly")) {
     badge = currentOffer
@@ -84,20 +118,20 @@ export function pricingPlanPresentation(selection: SubscriptionSelection, name: 
       note = currentOffer ? { en: "Active until next billing cycle", zh: "当前套餐保留至本期结束" } : { en: "Starts next billing cycle", zh: "下个计费周期生效" };
     }
   }
-  const action = subscriptionPlanIntent(selection, subscription);
+  const action = accountPlanIntent(selection, subscription, schedule);
   const button: Text = scheduled ? { en: "Scheduled", zh: "已预约" }
     : planActionText(action, name, selection.interval, isEndedSubscription(subscription));
   return { current, scheduled, badge, note, button };
 }
 
-export function billingPrimaryAction(membershipPlan: string | undefined, subscription: SubscriptionView | null) {
-  const action = subscriptionUpgradeAction(membershipPlan, subscription);
-  if (action === "loading" || action === "lifetime") return action;
-  if (action === "change") return "change";
-  return isEndedSubscription(subscription) ? "resubscribe" : "upgrade";
+/** The plan button on the billing page: change plans, buy one (first time or again), lifetime, or none (e.g. while overdue). */
+export function billingPrimaryAction(subscription: AccountSubscription | null | undefined): "loading" | "lifetime" | "change" | "upgrade" | "resubscribe" | null {
+  const action = subscriptionUpgradeAction(subscription);
+  if (action === "loading" || action === "lifetime" || action === "change" || action === null) return action;
+  return subscription?.has_subscribed ? "resubscribe" : "upgrade";
 }
 
-export function billingPrimaryText(action: ReturnType<typeof billingPrimaryAction>): Text {
+export function billingPrimaryText(action: NonNullable<ReturnType<typeof billingPrimaryAction>>): Text {
   return {
     loading: billingText.loading,
     lifetime: billingText.lifetime,
@@ -107,21 +141,16 @@ export function billingPrimaryText(action: ReturnType<typeof billingPrimaryActio
   }[action];
 }
 
-export function subscriptionStatusText(status: string): Text {
+/** The state's tag; none for the free plan. */
+export function subscriptionStatusText(state: SubscriptionState): Text | null {
   return ({
-    active: { en: "Active", zh: "生效中" },
+    free: null,
     trialing: { en: "Trial", zh: "试用中" },
-    canceling: { en: "Renewal canceled", zh: "已取消续费" },
-    past_due: { en: "Payment overdue", zh: "付款逾期" },
-    incomplete: { en: "Payment required", zh: "待付款" },
-    unpaid: { en: "Payment required", zh: "待付款" },
-    payment_failed: { en: "Payment failed", zh: "付款失败" },
-    canceled: { en: "Ended", zh: "已结束" },
-    inactive: { en: "Not subscribed", zh: "未订阅" },
-    expired: { en: "Ended", zh: "已结束" },
-    ended: { en: "Ended", zh: "已结束" },
-    incomplete_expired: { en: "Checkout expired", zh: "付款已过期" }
-  } as Record<string, Text>)[status] || { en: "Needs attention", zh: "待处理" };
+    trial_canceled: { en: "Trial canceled", zh: "已取消试用" },
+    active: { en: "Active", zh: "生效中" },
+    active_canceled: { en: "Renewal canceled", zh: "已取消续费" },
+    past_due: { en: "Payment failed", zh: "付款未成功" },
+  } as Record<SubscriptionState, Text | null>)[state] ?? null;
 }
 
 export function changeDialogTitle(choice: SubscriptionPlanAction, name?: string): Text {

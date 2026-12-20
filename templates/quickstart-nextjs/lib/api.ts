@@ -1,3 +1,4 @@
+import type { AccountSubscription } from "./billing-state";
 import { apiUrl } from "./env";
 import { clearSessionIfToken, type AuthSession, type SessionUser } from "./auth";
 import { prepareOAuthBrowserFlow } from "./oauth-flow";
@@ -628,7 +629,8 @@ export type PurchaseItem = { product_type?:string; id:string; status:string; amo
 export function listPurchases(token:string,page=1,limit=10):Promise<{items:PurchaseItem[];total:number;page:number;limit:number}> {
  return apiRequest(`/billing/purchases?page=${page}&limit=${limit}`,{authToken:token});
 }
-export type MembershipView = {plan:string;active:boolean;valid_until?:string;reason:string;source?:string};
+/** GET /account/membership; `subscription` is the account's subscription state every page reads (lib/billing-state). */
+export type MembershipView = {plan:string;active:boolean;valid_until?:string;reason:string;source?:string;subscription?:AccountSubscription|null};
 export function getMembership(token:string):Promise<MembershipView> {
  return apiRequest("/account/membership",{authToken:token});
 }

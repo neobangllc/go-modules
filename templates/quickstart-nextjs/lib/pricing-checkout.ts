@@ -1,9 +1,10 @@
 import { ApiError, type CapabilitiesView, type CheckoutPayload, type SubscriptionView } from "./api";
 import { billingIntentHref, readBillingIntent, type BillingIntent } from "./billing-intent";
-import { hasOngoingRecurringSubscription, parseCreditsQuantity, type CheckoutReturnStatus } from "./billing-state";
+import { accountPlanIntent, accountPlanRestriction } from "./billing-presentation";
+import { isOngoingSubscription, parseCreditsQuantity, type AccountSubscription, type CheckoutReturnStatus } from "./billing-state";
 import { isBillingIntentAvailable } from "./billing-selection";
 import { localizeHref, type Locale } from "./locale";
-import { subscriptionPlanIntent, type SubscriptionSelection } from "./subscription-change";
+import type { SubscriptionSelection } from "./subscription-change";
 
 /** Keep the return marker so billing can quietly wait for server-side fulfillment. */
 export function pricingCheckoutResultHref(status: CheckoutReturnStatus, product?: string, sessionID?: string): string {
@@ -39,13 +40,16 @@ export function readPricingPurchase(search: string): { intent: BillingIntent; qu
 
 type CheckoutDependencies = {
   capabilities: () => Promise<CapabilitiesView>;
+  /** The account's subscription state (GET /account/membership `subscription`): decides buy, change or neither. */
+  account: () => Promise<AccountSubscription | null>;
+  /** Stripe's details (GET /stripe/subscription), only for the plan-change dialog. */
   subscription: () => Promise<SubscriptionView>;
   create: (payload: CheckoutPayload) => Promise<{ checkout_url: string }>;
   current: () => boolean;
 };
 export type PricingCheckoutResult = { kind: "checkout"; url: string }
   | { kind: "change"; selection: SubscriptionSelection; subscription: SubscriptionView; offers: CapabilitiesView["billing"]["offers"]["subscriptions"] }
-  | { kind: "manage"; subscription: SubscriptionView }
+  | { kind: "manage"; subscription: AccountSubscription | null; restriction: ReturnType<typeof accountPlanRestriction> }
   | { kind: "unavailable" | "stale" | "current" };
 
 export async function preparePricingCheckout(intent: BillingIntent, quantity: number, urls: { success: string; cancel: string }, referralCode: string, deps: CheckoutDependencies): Promise<PricingCheckoutResult> {
@@ -53,17 +57,25 @@ export async function preparePricingCheckout(intent: BillingIntent, quantity: nu
   if (!deps.current()) return { kind: "stale" };
   if (!isBillingIntentAvailable(intent, capabilities.billing)) return { kind: "unavailable" };
   if (intent.product !== "credits") {
-    const subscription = await deps.subscription();
+    const account = await deps.account();
     if (!deps.current()) return { kind: "stale" };
-    if (intent.product === "subscription" && hasOngoingRecurringSubscription(subscription)) {
-      const selection = { plan: intent.plan, interval: intent.interval };
-      const action = subscriptionPlanIntent(selection, subscription);
-      if (action === "current") return { kind: "current" };
-      if (action === "keep") return { kind: "change", selection: { plan: subscription.plan, interval: subscription.billing_cycle || selection.interval }, subscription, offers: capabilities.billing.offers.subscriptions };
-      if (["upgrade", "downgrade", "interval"].includes(action)) return { kind: "change", selection, subscription, offers: capabilities.billing.offers.subscriptions };
-      return { kind: "manage", subscription };
+    if ((account?.entitled_plan || "").trim().toLowerCase() === "lifetime") return { kind: "manage", subscription: account, restriction: null };
+    if (intent.product === "subscription") {
+      const restriction = accountPlanRestriction(account);
+      // Overdue: pay (or end the subscription) first; no plan is current and none is bought on top.
+      if (restriction === "overdue") return { kind: "manage", subscription: account, restriction };
+      if (isOngoingSubscription(account) && account) {
+        const subscription = await deps.subscription();
+        if (!deps.current()) return { kind: "stale" };
+        const selection = { plan: intent.plan, interval: intent.interval };
+        const action = accountPlanIntent(selection, account, subscription.scheduled_change);
+        if (action === "current") return { kind: "current" };
+        if (restriction) return { kind: "manage", subscription: account, restriction };
+        if (action === "keep") return { kind: "change", selection: { plan: account.plan || selection.plan, interval: account.interval || selection.interval }, subscription, offers: capabilities.billing.offers.subscriptions };
+        if (["upgrade", "downgrade", "interval"].includes(action)) return { kind: "change", selection, subscription, offers: capabilities.billing.offers.subscriptions };
+        return { kind: "manage", subscription: account, restriction };
+      }
     }
-    if (subscription.plan === "lifetime") return { kind: "manage", subscription };
   }
   if (intent.product === "credits" && parseCreditsQuantity(String(quantity)) === null) return { kind: "unavailable" };
   const payload: CheckoutPayload = {

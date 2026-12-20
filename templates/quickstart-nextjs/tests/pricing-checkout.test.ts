@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ApiError, type CapabilitiesView, type CheckoutPayload, type SubscriptionView } from "../lib/api";
 import { preparePricingCheckout, pricingPurchaseHref, readPricingPurchase, pricingCheckoutFailure, pricingCheckoutResultHref, pricingCheckoutURLs } from "../lib/pricing-checkout";
-import { checkoutReturnStatus } from "../lib/billing-state";
+import { checkoutReturnStatus, type AccountSubscription } from "../lib/billing-state";
+import { accountSubscription } from "./fixtures/subscription";
 
 const capabilities: CapabilitiesView = { account: { enabled: true }, referral: { enabled: true }, billing: { enabled: true, provider: "stripe", offers: { subscriptions: [{ plan: "pro", intervals: ["monthly", "yearly"] }], lifetime: true, credits: true } } };
 const intent = { product: "subscription", plan: "pro", interval: "yearly" } as const;
@@ -25,11 +26,14 @@ test("the pricing purchase-result link starts billing confirmation after checkou
   assert.equal(checkoutReturnStatus(new URL(pricingCheckoutResultHref(status), "https://example.test").search), null);
  }
 });
-function fixture(subscription: SubscriptionView = {plan:"free",status:"inactive"}) {
+// The account's state decides; Stripe's subscription is only the plan-change dialog's details.
+function fixture(account: AccountSubscription | null = accountSubscription("free"), stripe?: SubscriptionView) {
   const payloads: CheckoutPayload[] = [];
-  const deps = { capabilities: async () => capabilities, subscription: async () => subscription, create: async (payload: CheckoutPayload) => { payloads.push(payload); return { checkout_url: "https://checkout.stripe.com/c/pay/cs_test_not-a-real-session" }; }, current: () => true };
+  const details: SubscriptionView = stripe ?? { plan: account?.plan || "free", status: account && account.state !== "free" ? "active" : "inactive", billing_cycle: account?.interval || undefined };
+  const deps = { capabilities: async () => capabilities, account: async () => account, subscription: async () => details, create: async (payload: CheckoutPayload) => { payloads.push(payload); return { checkout_url: "https://checkout.stripe.com/c/pay/cs_test_not-a-real-session" }; }, current: () => true };
   return { deps, payloads };
 }
+const pro = (state: Parameters<typeof accountSubscription>[0], extra: Partial<AccountSubscription> = {}) => accountSubscription(state, { plan: "pro", entitled_plan: state === "past_due" || state === "free" ? "free" : "pro", ...extra });
 test("pricing starts the selected checkout directly and returns to the localized pricing page", async () => {
  const { deps, payloads } = fixture();
  const result = await preparePricingCheckout(intent, 1, urls, "invite-example", deps);
@@ -37,63 +41,73 @@ test("pricing starts the selected checkout directly and returns to the localized
  assert.deepEqual(payloads, [{product_type:"subscription",plan:"pro",interval:"yearly",success_url:urls.success,cancel_url:urls.cancel,metadata:{referral_code:"invite-example"}}]);
 });
 test("existing paid subscriptions review a plan change without creating another checkout",async()=>{
- for (const status of ["active", "trialing"]) {
-  const { deps, payloads } = fixture({ plan: "pro", status, billing_cycle: "monthly" });
+ for (const state of ["active", "trialing"] as const) {
+  const { deps, payloads } = fixture(pro(state));
   const result = await preparePricingCheckout(intent, 1, urls, "", deps);
   assert.equal(result.kind, "change");
   if (result.kind === "change") assert.deepEqual(result.selection, { plan: "pro", interval: "yearly" });
   assert.equal(payloads.length, 0);
  }
- const { deps, payloads } = fixture({ plan: "pro", status: "active", billing_cycle: "yearly" });
+ const { deps, payloads } = fixture(pro("active", { interval: "yearly" }));
  assert.equal((await preparePricingCheckout(intent, 1, urls, "", deps)).kind, "current");
  assert.equal(payloads.length, 0);
 });
 test("same tier interval changes preserve the selected interval even with a scheduled downgrade", async () => {
- for (const billing_cycle of ["monthly", "yearly"]) {
-  const subscription = {plan:"pro",status:"active",billing_cycle,scheduled_change:{plan:"starter",billing_cycle:"monthly"}};
-  const {deps,payloads}=fixture(subscription);
+ for (const billing_cycle of ["monthly", "yearly"] as const) {
+  const account = pro("active", { interval: billing_cycle });
+  const {deps,payloads}=fixture(account, {plan:"pro",status:"active",billing_cycle,scheduled_change:{plan:"starter",billing_cycle:"monthly"}});
   const result = await preparePricingCheckout({...intent,interval:billing_cycle==="monthly"?"yearly":"monthly"},1,urls,"",deps);
   assert.equal(result.kind,"change");
   if (result.kind === "change") assert.deepEqual(result.selection,{plan:"pro",interval:billing_cycle==="monthly"?"yearly":"monthly"});
   assert.equal(payloads.length,0);
  }
 });
-test("existing subscription restrictions do not prevent choosing a target in the change dialog",async()=>{
- for(const subscription of [
-  {plan:"pro",status:"incomplete"},
-  {plan:"pro",status:"canceling",billing_cycle:"monthly",cancel_at_period_end:true},
-  {plan:"pro",status:"active",billing_cycle:"monthly",pending_payment:{amount_due:100,currency:"usd"}},
-  {plan:"pro",status:"active",billing_cycle:"monthly",scheduled_change:{plan:"starter",billing_cycle:"monthly"}}
- ]) {
-  const {deps,payloads}=fixture(subscription);
-  const result = await preparePricingCheckout(intent,1,urls,"",deps);
-  assert.equal(result.kind,"change");
-  if (result.kind === "change") assert.deepEqual(result.subscription, subscription);
+test("an overdue subscription pays first: no checkout, no change, and its own plan is not current (#94)",async()=>{
+ for (const selection of [intent, {...intent, interval:"monthly" as const}]) {
+  const {deps,payloads}=fixture(pro("past_due"), {plan:"pro",status:"past_due",billing_cycle:"monthly"});
+  const result = await preparePricingCheckout(selection,1,urls,"",deps);
+  assert.equal(result.kind,"manage");
+  if (result.kind === "manage") assert.equal(result.restriction,"overdue");
   assert.equal(payloads.length,0);
  }
- const lifetime=fixture({plan:"lifetime",status:"active"});
+});
+test("restrictions from the state send other plans to billing; the current plan stays current",async()=>{
+ const pending = pro("active", { pending_payment: { reason: "change_plan", expires_at: null, amount: 100, currency: "usd" }, actions: ["complete_payment", "manage_payment_method"] });
+ let f = fixture(pending);
+ let result = await preparePricingCheckout(intent,1,urls,"",f.deps);
+ assert.equal(result.kind,"manage");
+ if (result.kind === "manage") assert.equal(result.restriction,"payment");
+ assert.equal((await preparePricingCheckout({...intent,interval:"monthly"},1,urls,"",f.deps)).kind,"current");
+ f = fixture(pro("active_canceled"));
+ result = await preparePricingCheckout(intent,1,urls,"",f.deps);
+ assert.equal(result.kind,"manage");
+ if (result.kind === "manage") assert.equal(result.restriction,"cancellation");
+ // A change scheduled for later is replaced in the change dialog, which reviews it.
+ const scheduled = fixture(pro("active"), {plan:"pro",status:"active",billing_cycle:"monthly",scheduled_change:{plan:"starter",billing_cycle:"monthly"}});
+ assert.equal((await preparePricingCheckout(intent,1,urls,"",scheduled.deps)).kind,"change");
+ const lifetime=fixture(accountSubscription("free",{entitled_plan:"lifetime"}));
  assert.equal((await preparePricingCheckout(intent,1,urls,"",lifetime.deps)).kind,"manage");
- assert.equal(lifetime.payloads.length,0);
+ assert.equal(f.payloads.length+lifetime.payloads.length+scheduled.payloads.length,0);
 });
 test("disabled offers, stale sessions and failed account reads never start checkout",async()=>{
  const {deps,payloads}=fixture();
  assert.equal((await preparePricingCheckout(intent,1,urls,"",{...deps,capabilities:async()=>({...capabilities,billing:{...capabilities.billing,enabled:false}})})).kind,"unavailable");
  assert.equal((await preparePricingCheckout(intent,1,urls,"",{...deps,current:()=>false})).kind,"stale");
- await assert.rejects(preparePricingCheckout(intent,1,urls,"",{...deps,subscription:async()=>{throw new Error("unreachable");}}));
+ await assert.rejects(preparePricingCheckout(intent,1,urls,"",{...deps,account:async()=>{throw new Error("unreachable");}}));
  assert.equal(payloads.length,0);
 });
 test("credit checkout validates quantity and does not require an absent recurring subscription",async()=>{
- const {deps,payloads}=fixture({plan:"pro",status:"active"});
+ const {deps,payloads}=fixture(pro("active"));
  assert.equal((await preparePricingCheckout({product:"credits"},3,urls,"",deps)).kind,"checkout");
  assert.equal(payloads[0].quantity,3);
  assert.equal((await preparePricingCheckout({product:"credits"},0,urls,"",deps)).kind,"unavailable");
  assert.equal(payloads.length,1);
 });
 test("Pro can buy Lifetime through a full one-time Checkout without changing its current subscription", async () => {
- const {deps,payloads}=fixture({plan:"pro",status:"active",billing_cycle:"monthly"});
+ const {deps,payloads}=fixture(pro("active"));
  assert.equal((await preparePricingCheckout({product:"lifetime"},1,urls,"",deps)).kind,"checkout");
  assert.deepEqual(payloads,[{product_type:"lifetime",success_url:urls.success,cancel_url:urls.cancel}]);
- const owned=fixture({plan:"lifetime",status:"active"});
+ const owned=fixture(accountSubscription("free",{entitled_plan:"lifetime"}));
  assert.equal((await preparePricingCheckout({product:"lifetime"},1,urls,"",owned.deps)).kind,"manage");
  assert.equal(owned.payloads.length,0);
 });
@@ -134,7 +148,7 @@ test("checkout progress belongs only to the selected product and billing interva
 
 test("Premium monthly opens the Premium annual confirmation without a new subscription", async () => {
  for (const scheduled_change of [undefined, {plan:"starter",billing_cycle:"monthly"}]) {
-  const {deps,payloads}=fixture({plan:"premium",status:"active",billing_cycle:"monthly",scheduled_change});
+  const {deps,payloads}=fixture(accountSubscription("active",{plan:"premium",entitled_plan:"premium"}),{plan:"premium",status:"active",billing_cycle:"monthly",scheduled_change});
   deps.capabilities=async()=>({...capabilities,billing:{...capabilities.billing,offers:{...capabilities.billing.offers,subscriptions:[{plan:"premium",intervals:["monthly","yearly"]}]}}});
   const result=await preparePricingCheckout({product:"subscription",plan:"premium",interval:"yearly"},1,urls,"",deps);
   assert.equal(result.kind,"change");
