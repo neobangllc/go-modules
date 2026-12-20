@@ -17,9 +17,9 @@ func TestMonthlyToYearlyPreviewUsesNewPeriodEndAndUnusedCredit(t *testing.T) {
 		switch r.URL.Path {
 		case "/v1/subscriptions/sub_1":
 			fmt.Fprint(w, `{"id":"sub_1","currency":"usd","current_period_end":1794873600,"items":{"data":[{"id":"si_1","price":{"id":"price_pro_m","recurring":{"interval":"month"}}}]}}`)
-		case "/v1/invoices/upcoming":
-			if r.URL.Query().Get("subscription_billing_cycle_anchor") != "now" || r.URL.Query().Get("subscription_proration_behavior") != "always_invoice" {
-				t.Errorf("incorrect annual preview: %v", r.URL.Query())
+		case "/v1/invoices/create_preview":
+			if q := readForm(t, r); r.Method != http.MethodPost || q.Get("subscription_details[billing_cycle_anchor]") != "now" || q.Get("subscription_details[proration_behavior]") != "always_invoice" {
+				t.Errorf("incorrect annual preview: %s %v", r.Method, q)
 			}
 			fmt.Fprintf(w, `{"amount_due":13200,"currency":"usd","next_payment_attempt":1792281600,"lines":{"has_more":false,"data":[{"amount":-700,"proration":true,"subscription_item":"si_1","price":{"id":"price_pro_m"}},{"amount":-100,"proration":false,"description":"unrelated adjustment"},{"amount":14000,"proration":false,"subscription_item":"si_1","price":{"id":%q},"period":{"end":%d}}]}}`, "price_pro_y", renewal)
 		default:
@@ -279,12 +279,13 @@ func TestUpgradesResetCycleInPreviewAndChange(t *testing.T) {
 				case "/v1/subscriptions/sub_1":
 					fmt.Fprintf(w, `{"id":"sub_1","currency":"usd","status":"active","current_period_end":%d,"items":{"data":[{"id":"si_1","price":{"id":%q,"recurring":{"interval":%q}}}]}}`,
 						oldPeriodEnd, fromPrice, tc.fromStripeInt)
-				case "/v1/invoices/upcoming":
-					q := r.URL.Query()
-					if q.Get("subscription_billing_cycle_anchor") != "now" ||
-						q.Get("subscription_proration_behavior") != "always_invoice" ||
-						q.Get("subscription_items[0][id]") != "si_1" ||
-						q.Get("subscription_items[0][price]") != toPrice {
+				case "/v1/invoices/create_preview":
+					q := readForm(t, r)
+					if r.Method != http.MethodPost ||
+						q.Get("subscription_details[billing_cycle_anchor]") != "now" ||
+						q.Get("subscription_details[proration_behavior]") != "always_invoice" ||
+						q.Get("subscription_details[items][0][id]") != "si_1" ||
+						q.Get("subscription_details[items][0][price]") != toPrice {
 						t.Errorf("incorrect reset-cycle preview query: %v", q)
 					}
 					fmt.Fprintf(w, `{"amount_due":%d,"currency":"usd","lines":{"has_more":false,"data":[{"amount":%d,"proration":true,"subscription_item":"si_1","price":{"id":%q}},{"amount":%d,"proration":false,"subscription_item":"si_1","price":{"id":%q},"period":{"start":%d,"end":%d}}]}}`,
@@ -414,9 +415,9 @@ func TestPreviewClampsNegativeOrZeroAmountDueWhenUnusedCreditExceedsNewInvoice(t
 				switch r.URL.Path {
 				case "/v1/subscriptions/sub_1":
 					fmt.Fprintf(w, `{"id":"sub_1","currency":"usd","status":"active","current_period_end":%d,"items":{"data":[{"id":"si_1","price":{"id":"price_pro_y","recurring":{"interval":"year"}}}]}}`, oldPeriodEnd)
-				case "/v1/invoices/upcoming":
-					if r.URL.Query().Get("subscription_billing_cycle_anchor") != "now" || r.URL.Query().Get("subscription_proration_behavior") != "always_invoice" {
-						t.Errorf("unexpected query: %v", r.URL.Query())
+				case "/v1/invoices/create_preview":
+					if q := readForm(t, r); q.Get("subscription_details[billing_cycle_anchor]") != "now" || q.Get("subscription_details[proration_behavior]") != "always_invoice" {
+						t.Errorf("unexpected preview form: %v", q)
 					}
 					fmt.Fprintf(w, `{"amount_due":%d,"currency":"usd","lines":{"has_more":false,"data":[{"amount":-9900,"proration":true,"subscription_item":"si_1","price":{"id":"price_pro_y"}},{"amount":7900,"proration":false,"subscription_item":"si_1","price":{"id":"price_premium_m"},"period":{"end":%d}}]}}`, rawAmountDue, newPeriodEnd)
 				default:

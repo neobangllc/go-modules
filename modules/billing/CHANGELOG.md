@@ -9,6 +9,21 @@ top-level [VERSIONING.md](../../VERSIONING.md).
 
 ### Changed
 
+- A `customer.subscription.deleted` webhook (for example Stripe cancelling a
+  subscription after its last failed retry) now voids the subscription's open
+  invoices, through the new optional `port.InvoiceVoider`
+  (`adapter/stripe.Provider.VoidOpenInvoices`). Stripe stops retrying such an
+  invoice but leaves it payable; paying it would neither restore the
+  subscription nor grant anything. A void failure leaves the event
+  unprocessed so the provider's retry voids it.
+- `PreviewEndTrial` and `PreviewSubscriptionChange` use Stripe's Create
+  Preview Invoice API (`POST /v1/invoices/create_preview`) instead of the
+  Upcoming Invoice API, which rejects subscriptions with
+  `billing_mode=flexible`. Results are unchanged for classic subscriptions
+  (compared in the Stripe sandbox).
+
+### Changed
+
 - **Stored status keeps the provider value.** A trialing or active subscription
   set to cancel now stays `trialing` / `active`; the cancellation is carried only
   by `cancel_at_period_end` / `cancel_effective_at`. Earlier versions folded both

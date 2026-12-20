@@ -191,6 +191,9 @@ func (s *WebhookService) processParsed(ctx context.Context, parsed *port.Webhook
 		if err := s.bus.Publish(ctx, env); err != nil {
 			return nil, fmt.Errorf("billing: publish %s: %w", env.Kind, err)
 		}
+		if err := s.voidEndedSubscriptionInvoices(ctx, env); err != nil {
+			return nil, err
+		}
 	}
 
 	if err := s.repo.MarkProcessed(ctx, s.provider.Name(), parsed.ProviderEventID); err != nil {
@@ -201,6 +204,37 @@ func (s *WebhookService) processParsed(ctx context.Context, parsed *port.Webhook
 		ProviderEventID: parsed.ProviderEventID,
 		Type:            parsed.Type,
 	}, nil
+}
+
+// voidEndedSubscriptionInvoices voids the open invoices of a subscription
+// the provider reports as ended (customer.subscription.deleted). An unpaid
+// invoice of an ended subscription must not stay payable: paying it would
+// neither restore the subscription nor grant anything. Stripe cancels a
+// subscription after the last failed retry without voiding its invoice.
+// A failure leaves the event unprocessed, so the provider's retry voids them.
+func (s *WebhookService) voidEndedSubscriptionInvoices(ctx context.Context, env event.Envelope) error {
+	if env.Kind != event.KindSubscriptionCanceled {
+		return nil
+	}
+	voider, ok := s.provider.(port.InvoiceVoider)
+	if !ok {
+		return nil
+	}
+	payload, ok := env.Payload.(event.SubscriptionCanceled)
+	if !ok {
+		return nil
+	}
+	subID := strings.TrimSpace(payload.ProviderSubscriptionID)
+	if subID == "" {
+		subID = strings.TrimSpace(payload.Snapshot.ProviderSubscriptionID)
+	}
+	if subID == "" {
+		return nil
+	}
+	if _, err := voider.VoidOpenInvoices(ctx, subID); err != nil {
+		return fmt.Errorf("billing: void open invoices of ended subscription: %w", err)
+	}
+	return nil
 }
 
 func (s *WebhookService) retireRecurringForLifetime(ctx context.Context, env event.Envelope) error {

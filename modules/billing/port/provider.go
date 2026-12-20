@@ -122,6 +122,15 @@ type ImmediateCanceler interface {
 	CancelSubscriptionNow(ctx context.Context, providerSubscriptionID string) (*domain.SubscriptionSnapshot, error)
 }
 
+// InvoiceVoider is an optional provider capability: void a subscription's
+// invoices that are still open. The webhook service uses it when the provider
+// reports a subscription ended (for example Stripe cancelling it after the
+// last failed retry), so an unpaid invoice of an ended subscription can no
+// longer be paid.
+type InvoiceVoider interface {
+	VoidOpenInvoices(ctx context.Context, providerSubscriptionID string) (int, error)
+}
+
 // ScheduledChangeCanceler is an optional provider capability.
 type ScheduledChangeCanceler interface {
 	CancelScheduledChange(ctx context.Context, subscriptionID string) error
