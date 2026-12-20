@@ -1180,10 +1180,19 @@ func (p *Provider) EndTrialNow(ctx context.Context, subID string) (*domain.EndTr
 	}
 	// Clear pending cancellation if the user scheduled cancel while trialing.
 	// Stripe rejects sending cancel_at_period_end and cancel_at together.
+	// cancel_at_period_end=false joins the pending update (it applies only
+	// once the payment succeeds); pending_if_incomplete rejects cancel_at
+	// (sandbox, 2026-12-20), so an explicit cancel_at is cleared first in an
+	// update of its own: the user asked to start paying.
 	if current.CancelAtPeriodEnd {
 		params.CancelAtPeriodEnd = stripesdk.Bool(false)
 	} else if current.CancelAt > 0 {
-		params.AddExtra("cancel_at", "")
+		clearParams := &stripesdk.SubscriptionParams{}
+		clearParams.AddExtra("cancel_at", "")
+		clearParams.Context = ctx
+		if _, err := subscription.Update(subID, clearParams); err != nil {
+			return nil, fmt.Errorf("stripe: clear cancel_at before ending trial: %w", err)
+		}
 	}
 	params.AddExpand("latest_invoice")
 	params.AddExpand("latest_invoice.payment_intent")

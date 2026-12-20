@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -237,5 +238,51 @@ func TestVerifyAndParseWebhook_TrialCancelKeepsTrialingAndPendingUpdate(t *testi
 				t.Fatalf("pending payment = %+v", snap.PendingPayment)
 			}
 		})
+	}
+}
+
+// A held first payment paid later: Stripe applies the pending update and
+// sends customer.subscription.updated from trialing to active.
+func TestVerifyAndParseWebhook_PendingTrialEndPaidIsTrialConverted(t *testing.T) {
+	p := newWebhookTestProvider()
+	payload := []byte(`{
+		"id": "evt_pending_applied",
+		"object": "event",
+		"type": "customer.subscription.updated",
+		"created": 1700000000,
+		"data": {
+			"object": {
+				"id": "sub_trial", "customer": "cus_123", "status": "active", "currency": "usd",
+				"latest_invoice": "in_paid_later",
+				"trial_end": 1700000000,
+				"current_period_start": 1700000000,
+				"current_period_end": 1702592000,
+				"pending_update": null,
+				"items": {"data": [{"price": {"id": "price_starter_m", "product": "prod_starter"}}]}
+			},
+			"previous_attributes": {"status": "trialing", "trial_end": 1700200000, "pending_update": {"expires_at": 1700080000, "trial_end": 1700000000}}
+		}
+	}`)
+	res, err := p.VerifyAndParseWebhook(payload, signTestPayload(t, payload, testWebhookSecret))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if len(res.Envelopes) != 1 || res.Envelopes[0].Kind != event.KindTrialConverted {
+		t.Fatalf("envelopes = %+v, want TrialConverted", res.Envelopes)
+	}
+	conv := res.Envelopes[0].Payload.(event.TrialConverted)
+	if conv.Snapshot.Status != domain.StatusActive || conv.InvoiceID != "in_paid_later" || conv.Snapshot.PendingPayment != nil || conv.Snapshot.Plan != domain.PlanStarter {
+		t.Fatalf("payload = %+v", conv)
+	}
+
+	// The natural end of a trial (no pending update) stays an ordinary update.
+	natural := []byte(strings.Replace(string(payload), `"pending_update": {"expires_at": 1700080000, "trial_end": 1700000000}`, `"latest_invoice": "in_trial"`, 1))
+	natural = []byte(strings.Replace(string(natural), "evt_pending_applied", "evt_natural", 1))
+	res, err = p.VerifyAndParseWebhook(natural, signTestPayload(t, natural, testWebhookSecret))
+	if err != nil {
+		t.Fatalf("parse natural: %v", err)
+	}
+	if len(res.Envelopes) != 1 || res.Envelopes[0].Kind != event.KindSubscriptionUpdated {
+		t.Fatalf("natural trial end envelopes = %+v, want SubscriptionUpdated", res.Envelopes)
 	}
 }

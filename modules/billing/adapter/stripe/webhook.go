@@ -381,6 +381,18 @@ func (p *Provider) onSubscriptionUpdated(data map[string]any, prevAttrs map[stri
 	cancelAtPeriodEnd := getBool(data, "cancel_at_period_end")
 	cancelAt := getInt64(data, "cancel_at")
 
+	// A trial ended early whose first payment was held (pending update,
+	// EndTrialNow) and is now paid: Stripe applies the pending update and the
+	// subscription goes from trialing to active. That is the conversion
+	// EndTrial reports when the payment succeeds at once.
+	if snap.Status == domain.StatusActive && getString(prevAttrs, "status") == "trialing" && len(getMap(prevAttrs, "pending_update")) > 0 {
+		return []event.Envelope{mk(event.KindTrialConverted, event.TrialConverted{
+			Snapshot:  *snap,
+			InvoiceID: stripeObjectID(data, "latest_invoice"),
+			Currency:  strings.ToLower(strings.TrimSpace(getString(data, "currency"))),
+		})}
+	}
+
 	if (cancelAtPeriodEnd || cancelAt > 0) && snap.Status != domain.StatusCanceled && snap.Status != domain.StatusIncompleteExpired {
 		var mode domain.CancelMode
 		if cancelAt > 0 {

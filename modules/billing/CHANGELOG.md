@@ -22,6 +22,12 @@ top-level [VERSIONING.md](../../VERSIONING.md).
   `PendingPayment`; it no longer turns `past_due`. Paying the invoice applies
   the change (verified in the Stripe sandbox). The idempotency key also covers
   the latest invoice, so a new attempt after a failed one is not a replay.
+  A pending `cancel_at_period_end` is cleared as part of the pending update
+  (only once paid); an explicit `cancel_at` is cleared in a separate update
+  first, because Stripe rejects `cancel_at` with `pending_if_incomplete`.
+- When that held payment is paid later, the `customer.subscription.updated`
+  webhook (trialing → active with a previous `pending_update`) is published as
+  `TrialConverted` instead of `SubscriptionUpdated`, like an immediate success.
 - `SubscriptionService.Cancel` ends an unpaid (`past_due` / `payment_failed`)
   subscription immediately when the provider implements
   `port.ImmediateCanceler`: it cancels without proration or a final invoice,

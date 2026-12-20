@@ -60,6 +60,16 @@ export type UpdateAccountProfilePayload = {
   avatar_url?: string;
 };
 
+export type OpenInvoice = {
+  id: string;
+  hosted_invoice_url?: string;
+  amount_due: number;
+  currency: string;
+  billing_reason?: string;
+  created_at?: string;
+  next_payment_attempt?: string;
+};
+
 export type SubscriptionView = {
   plan: string;
   status: string;
@@ -69,6 +79,10 @@ export type SubscriptionView = {
   effective_cancel_at?: string;
   scheduled_change?: { plan: string; billing_cycle: string; effective_at?: string } | null;
   pending_payment?: { expires_at?: string; invoice_url?: string; amount_due: number; currency: string } | null;
+  /** Trial end while the subscription is (or was) in its free trial. */
+  trial_end?: string;
+  /** The unpaid latest invoice (e.g. a failed renewal of a past-due subscription). */
+  open_invoice?: OpenInvoice | null;
   payment_method?: {
     brand: string;
     last4: string;
@@ -401,6 +415,8 @@ export async function getSubscription(token: string): Promise<SubscriptionView> 
   effective_cancel_at?: string;
   scheduled_change?: { plan: string; billing_cycle: string; effective_at?: string } | null;
   pending_payment?: { expires_at?: string; invoice_url?: string; amount_due: number; currency: string } | null;
+  trial_end?: string;
+  open_invoice?: OpenInvoice | null;
     payment_method?: {
       Brand?: string;
       Last4?: string;
@@ -420,6 +436,8 @@ export async function getSubscription(token: string): Promise<SubscriptionView> 
     effective_cancel_at: data.effective_cancel_at,
     scheduled_change: data.scheduled_change,
     pending_payment: data.pending_payment,
+    trial_end: data.trial_end,
+    open_invoice: data.open_invoice,
     payment_method: data.payment_method
       ? {
           brand: data.payment_method.Brand || "",

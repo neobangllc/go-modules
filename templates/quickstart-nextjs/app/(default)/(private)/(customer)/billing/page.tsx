@@ -28,7 +28,8 @@ import {
 import {
   CHECKOUT_REFRESH_DELAYS_MS,
   checkoutReturnStatus,
-  hasOngoingRecurringSubscription
+  hasOngoingRecurringSubscription,
+  stripeInvoiceURL
 } from "@/lib/billing-state";
 import { appEnv } from "@/lib/env";
 import { readBillingIntent, type BillingIntent } from "@/lib/billing-intent";
@@ -515,7 +516,7 @@ export default function BillingPage() {
           <div className={styles.summary}>
             <div className={styles.planIdentity}>
               <span className={styles.label}>{t({ en: "Current plan", zh: "当前套餐" })}</span>
-              <div className={styles.planHeading}><strong>{membership.data || subscription ? planName(membership.data?.plan || subscription?.plan) : "—"}</strong>{subscription && ongoingRecurringSubscription ? <span className={styles.status}>{statusName(subscription.status)}</span> : null}</div>
+              <div className={styles.planHeading}><strong>{membership.data || subscription ? planName(membership.data?.plan || subscription?.plan) : "—"}</strong>{subscription && ongoingRecurringSubscription ? <span className={styles.status}>{statusName(cancellationPending ? "canceling" : subscription.status)}</span> : null}</div>
               {subscription && ongoingRecurringSubscription ? <p>{intervalName(subscription.billing_cycle)} · {cancellationPending ? t({ en: "Access until", zh: "权益保留至" }) : subscription.pending_payment || ["past_due", "incomplete", "unpaid", "payment_failed", "trialing"].includes(subscription.status) ? t({ en: "Current period ends", zh: "本期结束" }) : t({ en: "Next renewal", zh: "下次续费" })} {formatDate(subscription.effective_cancel_at || subscription.current_period_end, dateLocale)}</p> : null}
               {hasLifetime ? <p>{t({ en: "Lifetime access", zh: "永久有效" })}</p> : null}
             </div>
@@ -537,6 +538,13 @@ export default function BillingPage() {
                 <div className={styles.stateCard}>
                   <strong>{t({ en: "Upcoming plan change", zh: "已预约套餐变更" })}</strong>
                   <p>{planName(subscription.scheduled_change.plan)} · {intervalName(subscription.scheduled_change.billing_cycle)} · {formatDate(subscription.scheduled_change.effective_at, dateLocale)}</p>
+                </div>
+              ) : null}
+              {cancelNow ? (
+                <div className={styles.stateCard} role="status">
+                  <strong>{t({ en: "The last payment did not go through", zh: "上次扣款没有成功" })}</strong>
+                  <p>{t({ en: "Paid features are paused until the invoice is paid. Pay it to restore your plan, or end the subscription.", zh: "付清账单前付费功能暂停。付款后马上恢复套餐，也可以结束订阅。" })}</p>
+                  {stripeInvoiceURL(subscription.open_invoice?.hosted_invoice_url) ? <a className="button primary" href={stripeInvoiceURL(subscription.open_invoice?.hosted_invoice_url)!} target="_blank" rel="noopener noreferrer">{t({ en: "Pay invoice", zh: "去付款" })}</a> : null}
                 </div>
               ) : null}
               {cancellationPending ? <p className={styles.stateNote}>{t(billingText.canceledRenewal)}</p> : null}
