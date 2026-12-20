@@ -18,7 +18,8 @@ export type CostsTotals = {
   apify_usd: number;
   net_credits: number;
   unpriced_runs: number;
-  estimated_calls: number;
+  /** Calls whose cost has not been read from the provider yet (left out of every amount). */
+  unknown_calls: number;
 };
 
 export type CostsKindBreakdown = {
@@ -40,7 +41,7 @@ export type CostsProviderBreakdown = {
   runs?: number;
   cost_usd?: number;
   total_usd?: number;
-  estimated_calls?: number;
+  unknown_calls?: number;
 };
 
 export type CostsDailyPoint = {
@@ -109,17 +110,26 @@ export type ConversationCostItem = {
   last_finished_at: string | null;
 };
 
+/** actual: the provider's own figure; official: official unit price × count; free; unknown: not read yet (cost 0). */
+export type CostBasis = "actual" | "official" | "free" | "unknown";
+
 export type CostCallRecord = {
   id: number | string;
   provider: string;
   endpoint: string;
   status: string;
   cost_usd: number;
-  cost_basis: string;
+  /** Set for calls billed in CNY (e.g. web search). */
+  cost_cny?: number;
+  cost_basis: CostBasis | string;
   task_id: string;
   duration_ms: number;
   error: string;
   called_at: string | null;
+  /** When the cost was read after the call (a later lookup). */
+  resolved_at?: string | null;
+  /** Where the later lookup read it from, or how an official price was worked out. */
+  resolved_via?: string;
 };
 
 export type CostRunRecord = {
@@ -142,6 +152,8 @@ export type CostRunRecord = {
   apify_usd: number;
   total_usd: number;
   status: string;
+  data_calls?: number;
+  unknown_calls?: number;
   started_at: string | null;
   finished_at: string | null;
   calls?: CostCallRecord[];
@@ -502,28 +514,105 @@ export type RunsSummaryCopy = {
   tooltip?: { en: string; zh: string };
 };
 
-export function formatRunsSummary(runs: number, estimatedCalls: number): RunsSummaryCopy {
+export function formatRunsSummary(runs: number, unknownCalls: number): RunsSummaryCopy {
   const safeRuns = finiteTokenCount(runs);
-  const safeEstimated = finiteTokenCount(estimatedCalls);
-  const runLabelEn = `${safeRuns} ${safeRuns === 1 ? "run" : "runs"}`;
-  if (safeEstimated <= 0) {
+  const runLabel = { en: `${safeRuns} ${safeRuns === 1 ? "run" : "runs"}`, zh: `共 ${safeRuns} 次运行` };
+  const unknown = formatUnknownCalls(unknownCalls);
+  if (!unknown) {
+    return { label: runLabel };
+  }
+  return {
+    label: { en: `${runLabel.en} · ${unknown.label.en}`, zh: `${runLabel.zh} · ${unknown.label.zh}` },
+    tooltip: unknown.tooltip
+  };
+}
+
+/** "N more not read yet" next to an amount; null when every cost was read. */
+export function formatUnknownCalls(unknownCalls?: number | null): Required<RunsSummaryCopy> | null {
+  const count = Math.trunc(finiteTokenCount(unknownCalls));
+  if (count <= 0) return null;
+  return {
+    label: {
+      en: `${count} more not read yet`,
+      zh: `另有 ${count} 笔未读到`
+    },
+    tooltip: {
+      en: `The provider's charge for ${count} data-source ${count === 1 ? "call" : "calls"} has not been read yet, so ${count === 1 ? "it is" : "they are"} left out of the amounts. The backend keeps looking them up and adds them once read.`,
+      zh: `有 ${count} 笔数据源调用还没读到服务商的实际扣费，金额里没算它们；后端会定时补查，读到后计入。`
+    }
+  };
+}
+
+export function formatCostCNY(value?: number | null): string {
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) return "";
+  const digits = value >= 1 ? 2 : 4;
+  return `¥${value.toFixed(digits)}`;
+}
+
+export type CallCostView = {
+  /** What the cost cell shows; null for a cost not read yet (never shown as $0). */
+  amount: string | null;
+  /** The cost in CNY when the call was billed in CNY. */
+  cny: string;
+  basis: { label: LocalizedCostMessage; tone: "success" | "info" | "warning" | "neutral" };
+  /** Hover text: how the figure was obtained (lookup time and source, or the official-price formula). */
+  tooltip: LocalizedCostMessage | null;
+};
+
+/**
+ * How one data-source call's cost is shown in the run detail: the badge says only the state,
+ * the explanation goes in the tooltip.
+ */
+export function describeCallCost(
+  call: Pick<CostCallRecord, "cost_usd" | "cost_cny" | "cost_basis" | "resolved_at" | "resolved_via">,
+  formatTime: (iso: string) => string = (iso) => iso
+): CallCostView {
+  const basis = String(call.cost_basis || "").trim().toLowerCase();
+  const via = (call.resolved_via || "").trim();
+  const at = call.resolved_at ? formatTime(call.resolved_at) : "";
+  const cny = formatCostCNY(call.cost_cny);
+  if (basis === "unknown" || basis === "estimated") {
     return {
-      label: {
-        en: runLabelEn,
-        zh: `共 ${safeRuns} 次运行`
+      amount: null,
+      cny: "",
+      basis: { label: { en: "Not read", zh: "未读到" }, tone: "warning" },
+      tooltip: {
+        en: "The provider's charge has not been read yet; it is not counted in any amount. The backend keeps looking it up.",
+        zh: "还没读到服务商的实际扣费，不计入任何金额；后端会定时补查。"
       }
     };
   }
-  const estLabelEn = `${safeEstimated} estimated data-source ${safeEstimated === 1 ? "call" : "calls"}`;
+  if (basis === "official") {
+    return {
+      amount: formatCostUSD(call.cost_usd),
+      cny,
+      basis: { label: { en: "Official price × count", zh: "官方价×次数" }, tone: "info" },
+      tooltip: via ? { en: via, zh: via } : null
+    };
+  }
+  if (basis === "free") {
+    return {
+      amount: formatCostUSD(0),
+      cny: "",
+      basis: { label: { en: "Free", zh: "免费" }, tone: "neutral" },
+      tooltip: null
+    };
+  }
+  const lookup: string[] = [];
+  const lookupZh: string[] = [];
+  if (at) {
+    lookup.push(`Looked up ${at}`);
+    lookupZh.push(`补查于 ${at}`);
+  }
+  if (via) {
+    lookup.push(`from ${via}`);
+    lookupZh.push(`来源：${via}`);
+  }
   return {
-    label: {
-      en: `${runLabelEn} · ${estLabelEn}`,
-      zh: `共 ${safeRuns} 次运行 · ${safeEstimated} 次数据源回退估算`
-    },
-    tooltip: {
-      en: `${safeEstimated} external data-source ${safeEstimated === 1 ? "call" : "calls"} fell back to estimated pricing because the provider did not return an exact cost. Model token costs are calculated separately.`,
-      zh: `有 ${safeEstimated} 次外部数据源调用因上游未返回实扣金额而采用回退估算，模型费用仍按 Token 单价独立计算。`
-    }
+    amount: formatCostUSD(call.cost_usd),
+    cny,
+    basis: { label: { en: "Actual", zh: "实际扣费" }, tone: "success" },
+    tooltip: lookup.length ? { en: lookup.join(" · "), zh: lookupZh.join(" · ") } : null
   };
 }
 

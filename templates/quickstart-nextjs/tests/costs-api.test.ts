@@ -6,7 +6,9 @@ import {
   formatCostUSD,
   formatRatePerMTok,
   formatRecalculateMessage,
+  describeCallCost,
   formatRunsSummary,
+  formatUnknownCalls,
   formatSavePricingMessage,
   formatTokens,
   formatTokensCompact,
@@ -136,7 +138,7 @@ test("formatTokensTooltip explains input includes cached tokens in English and C
   );
 });
 
-test("formatRunsSummary clarifies estimated data-source calls with bilingual label and tooltip", () => {
+test("formatRunsSummary adds the calls not read yet only when there are some", () => {
   assert.deepEqual(formatRunsSummary(0, 0), {
     label: { en: "0 runs", zh: "共 0 次运行" }
   });
@@ -145,19 +147,58 @@ test("formatRunsSummary clarifies estimated data-source calls with bilingual lab
   });
   const single = formatRunsSummary(5, 1);
   assert.deepEqual(single.label, {
-    en: "5 runs · 1 estimated data-source call",
-    zh: "共 5 次运行 · 1 次数据源回退估算"
+    en: "5 runs · 1 more not read yet",
+    zh: "共 5 次运行 · 另有 1 笔未读到"
   });
-  assert.ok(single.tooltip?.en.includes("1 external data-source call"));
-  assert.ok(single.tooltip?.zh.includes("1 次外部数据源调用"));
+  assert.ok(single.tooltip?.en.includes("1 data-source call"));
+  assert.ok(single.tooltip?.zh.includes("有 1 笔数据源调用"));
 
   const multi = formatRunsSummary(42, 7);
   assert.deepEqual(multi.label, {
-    en: "42 runs · 7 estimated data-source calls",
-    zh: "共 42 次运行 · 7 次数据源回退估算"
+    en: "42 runs · 7 more not read yet",
+    zh: "共 42 次运行 · 另有 7 笔未读到"
   });
-  assert.ok(multi.tooltip?.en.includes("7 external data-source calls"));
-  assert.ok(multi.tooltip?.zh.includes("7 次外部数据源调用"));
+});
+
+test("formatUnknownCalls is null when every cost was read", () => {
+  assert.equal(formatUnknownCalls(0), null);
+  assert.equal(formatUnknownCalls(undefined), null);
+  assert.equal(formatUnknownCalls(Number.NaN), null);
+  assert.deepEqual(formatUnknownCalls(3)?.label, { en: "3 more not read yet", zh: "另有 3 笔未读到" });
+});
+
+test("describeCallCost shows the state on the badge and the explanation on hover", () => {
+  const actual = describeCallCost({ cost_usd: 0.0812, cost_basis: "actual" });
+  assert.equal(actual.amount, "$0.0812");
+  assert.deepEqual(actual.basis.label, { en: "Actual", zh: "实际扣费" });
+  assert.equal(actual.basis.tone, "success");
+  assert.equal(actual.tooltip, null);
+
+  const lookedUp = describeCallCost(
+    { cost_usd: 0.08, cost_basis: "actual", resolved_at: "2026-12-19T14:12:00Z", resolved_via: "apify GET /v2/actor-runs/abc usageTotalUsd" },
+    () => "12/19 14:12"
+  );
+  assert.deepEqual(lookedUp.tooltip, {
+    en: "Looked up 12/19 14:12 · from apify GET /v2/actor-runs/abc usageTotalUsd",
+    zh: "补查于 12/19 14:12 · 来源：apify GET /v2/actor-runs/abc usageTotalUsd"
+  });
+
+  const official = describeCallCost({ cost_usd: 0.012975, cost_cny: 0.0865, cost_basis: "official", resolved_via: "web search 17 × ¥5/1000" });
+  assert.equal(official.amount, "$0.013");
+  assert.equal(official.cny, "¥0.0865");
+  assert.deepEqual(official.basis.label, { en: "Official price × count", zh: "官方价×次数" });
+  assert.deepEqual(official.tooltip, { en: "web search 17 × ¥5/1000", zh: "web search 17 × ¥5/1000" });
+
+  for (const basis of ["unknown", "estimated"]) {
+    const unknown = describeCallCost({ cost_usd: 0.045, cost_basis: basis });
+    assert.equal(unknown.amount, null, "a cost not read is never shown as an amount");
+    assert.deepEqual(unknown.basis.label, { en: "Not read", zh: "未读到" });
+    assert.equal(unknown.basis.tone, "warning");
+  }
+
+  const free = describeCallCost({ cost_usd: 0, cost_basis: "free" });
+  assert.equal(free.amount, "$0.00");
+  assert.deepEqual(free.basis.label, { en: "Free", zh: "免费" });
 });
 
 test("parsePricingFormDraft validates match and non-negative numeric rates", () => {

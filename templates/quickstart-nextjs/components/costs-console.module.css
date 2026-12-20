@@ -284,3 +284,37 @@
 @media (max-width: 640px) {
   .detailFacts { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* Something with an explanation on hover (task #89: labels show the state, the reason is in the tooltip). */
+.hint { cursor: help; }
+small.hint, span.hint:not(:has(> span)) {
+  text-decoration: underline dotted;
+  text-decoration-color: var(--line-strong);
+  text-underline-offset: 3px;
+}
+.callCny {
+  display: block;
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 11px;
+}
+.runTotal {
+  display: grid;
+  justify-items: end;
+  gap: 2px;
+}
+.runTotal small {
+  color: var(--warning);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.metricWarn { color: var(--warning); }
+.readPrefix {
+  margin-right: 6px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+@media (max-width: 640px) {
+  .runTotal { justify-items: start; }
+}
