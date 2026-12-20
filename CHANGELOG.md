@@ -15,7 +15,12 @@ package's `CHANGELOG.md`; versioning rules are in [VERSIONING.md](VERSIONING.md)
 - `templates/quickstart-nextjs`: `lib/billing-state.ts`, `lib/billing-presentation.ts`,
   `lib/billing-selection.ts` and `lib/pricing-checkout.ts` read that object
   (`AccountSubscription`) instead of Stripe's raw status, the same files as
-  NichePop's frontend. The pricing and billing pages pass it.
+  NichePop's frontend. The pricing and billing pages pass it; plan cards
+  decide what they offer from it too.
+- The template's backend now uses `BillingSubscription.TrialEnd` and
+  `SubscriptionSnapshot.OpenInvoice` (modules/billing, unreleased): a detached
+  copy of the template needs the next go-modules release
+  (`scripts/verify-quickstart-release.sh <version>`).
 
 ### Changed
 

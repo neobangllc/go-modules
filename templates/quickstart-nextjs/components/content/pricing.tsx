@@ -11,8 +11,7 @@ import { pricingIntentMatches, pricingCheckoutFailure, pricingCheckoutResultHref
 import { SignInDialog } from "@/components/sign-in-dialog";
 import { SubscriptionChangeDialog } from "@/components/subscription-change-dialog";
 import { ConsoleError } from "@/components/console-kit";
-import { canSelectSubscriptionPlan, subscriptionPlanIntent } from "@/lib/subscription-change";
-import { billingText, lifetimePurchaseAction, pricingPlanPresentation } from "@/lib/billing-presentation";
+import { accountPlanIntent, billingText, lifetimePurchaseAction, pricingPlanPresentation } from "@/lib/billing-presentation";
 import { isOngoingSubscription } from "@/lib/billing-state";
 import { usePricingCheckout } from "@/components/use-pricing-checkout";
 import { appEnv } from "@/lib/env";
@@ -72,13 +71,16 @@ export function ProductPricing() {
         </div>
         <div className={styles.planGrid}>
           {plans.map((plan) => {
-            const action = subscriptionPlanIntent({ plan: plan.slug, interval }, checkout.subscription);
+            // What the card offers follows the account's subscription state; Stripe's
+            // own details (the scheduled change) only add the upcoming plan.
+            const action = accountPlanIntent({ plan: plan.slug, interval }, checkout.account, checkout.subscription?.scheduled_change);
             const card = pricingPlanPresentation({ plan: plan.slug, interval }, plan.name, checkout.account, checkout.subscription?.scheduled_change);
             const current = card.current;
             const emphasized = plan.slug === "pro" && !ongoingSubscription && !hasLifetime;
-            const selectable = !card.scheduled && canSelectSubscriptionPlan({ plan: plan.slug, interval }, checkout.subscription, {
-              busy: checkout.busy, loading: checkout.accountLoading, failed: Boolean(checkout.accountError)
-            });
+            // "manage" stays clickable: the purchase step explains what to settle
+            // first (a payment due, renewal canceled) and links to billing.
+            const selectable = !card.scheduled && !checkout.busy && !checkout.accountLoading && !checkout.accountError
+              && action !== "current" && action !== "lifetime";
             return <article key={plan.slug} className={`${styles.planCard}${emphasized ? ` ${styles.emphasized}` : ""}${current ? ` ${styles.currentPlan}` : ""}${card.scheduled ? ` ${styles.scheduledPlan}` : ""}`} aria-labelledby={`plan-${plan.slug}`}>
               <div className={styles.planHeading}><h3 id={`plan-${plan.slug}`}>{plan.name}</h3>{card.badge || !ongoingSubscription ? <span className={styles.planLabel}>{t(card.badge || plan.label)}</span> : null}</div>
               <p className={styles.planDescription}>{t(plan.description)}</p>
