@@ -1183,7 +1183,9 @@ func (p *Provider) EndTrialNow(ctx context.Context, subID string) (*domain.EndTr
 	// cancel_at_period_end=false joins the pending update (it applies only
 	// once the payment succeeds); pending_if_incomplete rejects cancel_at
 	// (sandbox, 2026-12-20), so an explicit cancel_at is cleared first in an
-	// update of its own: the user asked to start paying.
+	// update of its own and set again below if the payment does not go
+	// through, so a declined card leaves the cancellation as it was.
+	restoreCancelAt := int64(0)
 	if current.CancelAtPeriodEnd {
 		params.CancelAtPeriodEnd = stripesdk.Bool(false)
 	} else if current.CancelAt > 0 {
@@ -1193,6 +1195,7 @@ func (p *Provider) EndTrialNow(ctx context.Context, subID string) (*domain.EndTr
 		if _, err := subscription.Update(subID, clearParams); err != nil {
 			return nil, fmt.Errorf("stripe: clear cancel_at before ending trial: %w", err)
 		}
+		restoreCancelAt = current.CancelAt
 	}
 	params.AddExpand("latest_invoice")
 	params.AddExpand("latest_invoice.payment_intent")
@@ -1229,6 +1232,17 @@ func (p *Provider) EndTrialNow(ctx context.Context, subID string) (*domain.EndTr
 	}
 
 	paymentStatus := classifyEndTrialPayment(updated)
+	if paymentStatus != domain.EndTrialPaymentPaid && restoreCancelAt > 0 {
+		restoreParams := &stripesdk.SubscriptionParams{CancelAt: stripesdk.Int64(restoreCancelAt)}
+		restoreParams.AddExpand("latest_invoice")
+		restoreParams.Context = ctx
+		restored, err := subscription.Update(subID, restoreParams)
+		if err != nil {
+			slog.WarnContext(ctx, "stripe: restore cancel_at after unpaid trial end", "subscription_id", subID, "error", err)
+		} else if restored != nil && restored.CancelAt > 0 {
+			snap.CancelEffectiveAt = unixToTimePtr(restored.CancelAt)
+		}
+	}
 	if paymentStatus != domain.EndTrialPaymentPaid && snap.Status == domain.StatusActive {
 		// Never report an unpaid subscription as active.
 		snap.Status = domain.StatusPastDue

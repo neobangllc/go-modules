@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -284,5 +285,51 @@ func TestVerifyAndParseWebhook_PendingTrialEndPaidIsTrialConverted(t *testing.T)
 	}
 	if len(res.Envelopes) != 1 || res.Envelopes[0].Kind != event.KindSubscriptionUpdated {
 		t.Fatalf("natural trial end envelopes = %+v, want SubscriptionUpdated", res.Envelopes)
+	}
+}
+
+// A declined card must not lose a cancellation set with cancel_at: it is
+// cleared before the trial is ended (pending_if_incomplete rejects it) and
+// set again when the payment does not go through.
+func TestEndTrialNow_PaymentFailedRestoresCancelAt(t *testing.T) {
+	trialEnd := time.Date(2026, 12, 25, 0, 0, 0, 0, time.UTC).Unix()
+	cancelAt := trialEnd - 3600
+	var forms []url.Values
+	p := stripeMock(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		sub := map[string]any{
+			"id": "sub_ca", "object": "subscription", "customer": "cus_1", "status": "trialing", "trial_end": trialEnd,
+			"items": map[string]any{"data": []any{map[string]any{"id": "si_1", "price": map[string]any{"id": "price_starter_m"}}}},
+		}
+		switch r.Method {
+		case http.MethodGet:
+			sub["cancel_at"] = cancelAt
+		case http.MethodPost:
+			form := readForm(t, r)
+			forms = append(forms, form)
+			if form.Get("trial_end") == "now" {
+				sub["pending_update"] = map[string]any{"expires_at": trialEnd - 86400}
+				sub["latest_invoice"] = map[string]any{"id": "in_open", "status": "open", "amount_due": 4900, "amount_remaining": 4900,
+					"payment_intent": map[string]any{"id": "pi_1", "status": "requires_payment_method"}}
+			}
+			if v := form.Get("cancel_at"); v != "" {
+				sub["cancel_at"] = cancelAt
+			}
+		}
+		_ = json.NewEncoder(w).Encode(sub)
+	})
+	res, err := p.EndTrialNow(context.Background(), "sub_ca")
+	if err != nil {
+		t.Fatalf("EndTrialNow: %v", err)
+	}
+	if len(forms) != 3 {
+		t.Fatalf("updates = %d (%v), want clear, end trial, restore", len(forms), forms)
+	}
+	if forms[0].Get("cancel_at") != "" || !forms[0].Has("cancel_at") || forms[1].Get("trial_end") != "now" || forms[2].Get("cancel_at") != strconv.FormatInt(cancelAt, 10) {
+		t.Fatalf("updates = %v", forms)
+	}
+	if res.PaymentStatus != domain.EndTrialPaymentFailed || res.Snapshot.Status != domain.StatusTrialing ||
+		res.Snapshot.CancelEffectiveAt == nil || res.Snapshot.CancelEffectiveAt.Unix() != cancelAt {
+		t.Fatalf("result = %+v", res)
 	}
 }
