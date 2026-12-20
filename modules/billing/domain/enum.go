@@ -48,9 +48,14 @@ const (
 type SubscriptionStatus string
 
 const (
-	StatusTrialing   SubscriptionStatus = "trialing"
-	StatusActive     SubscriptionStatus = "active"
-	StatusPastDue    SubscriptionStatus = "past_due"
+	StatusTrialing SubscriptionStatus = "trialing"
+	StatusActive   SubscriptionStatus = "active"
+	StatusPastDue  SubscriptionStatus = "past_due"
+	// StatusCanceling is legacy. Snapshots now keep the provider's status
+	// (trialing, active, ...) and express a pending cancellation only through
+	// CancelAtPeriodEnd / CancelEffectiveAt. Rows written before that change
+	// are rewritten by repo.MigrateSubscriptionStatus; readers should still
+	// accept the value for data that has not been migrated yet.
 	StatusCanceling  SubscriptionStatus = "canceling"
 	StatusCanceled   SubscriptionStatus = "canceled"
 	StatusIncomplete SubscriptionStatus = "incomplete"
@@ -66,6 +71,10 @@ type CancelMode string
 const (
 	CancelAtPeriodEnd CancelMode = "end_of_period"
 	CancelIn3Days     CancelMode = "3days"
+	// CancelImmediately is a result, never a request: Cancel ends an unpaid
+	// (past_due / unpaid) subscription at once and voids its open invoices,
+	// since there is no paid period left to keep.
+	CancelImmediately CancelMode = "immediately"
 )
 
 func (m CancelMode) Valid() bool {

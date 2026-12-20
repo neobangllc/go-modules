@@ -41,6 +41,8 @@ type mockProvider struct {
 	endTrialPreviewErr     error
 
 	cancelCalls              int
+	cancelNowCalls           int
+	cancelNowErr             error
 	changeCalls              int
 	scheduleCalls            int
 	previewCalls             int
@@ -124,6 +126,14 @@ func (m *mockProvider) FindCheckoutSession(ctx context.Context, providerCustomer
 func (m *mockProvider) CancelSubscription(ctx context.Context, subID string, mode domain.CancelMode) error {
 	m.cancelCalls++
 	return m.cancelErr
+}
+
+func (m *mockProvider) CancelSubscriptionNow(ctx context.Context, subID string) (*domain.SubscriptionSnapshot, error) {
+	m.cancelNowCalls++
+	if m.cancelNowErr != nil {
+		return nil, m.cancelNowErr
+	}
+	return &domain.SubscriptionSnapshot{ProviderSubscriptionID: subID, Plan: domain.PlanStarter, Status: domain.StatusCanceled}, nil
 }
 
 func (m *mockProvider) ChangeSubscription(ctx context.Context, subID string, in domain.SubscriptionChangeInput) (*domain.SubscriptionSnapshot, error) {

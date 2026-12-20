@@ -284,6 +284,8 @@ test("getSubscription maps provider payment fields into frontend shape", async (
         effective_cancel_at: "2030-02-01T00:00:00Z",
         scheduled_change: {plan:"starter",billing_cycle:"monthly",effective_at:"2030-02-01T00:00:00Z"},
         pending_payment: {amount_due:1000,currency:"usd"},
+        trial_end: "2030-01-04T00:00:00Z",
+        open_invoice: {id:"in_1",hosted_invoice_url:"https://invoice.stripe.com/i/in_1",amount_due:1000,currency:"usd"},
         payment_method: {
           Brand: "visa",
           Last4: "4242",
@@ -304,6 +306,8 @@ test("getSubscription maps provider payment fields into frontend shape", async (
     effective_cancel_at: "2030-02-01T00:00:00Z",
     scheduled_change: {plan:"starter",billing_cycle:"monthly",effective_at:"2030-02-01T00:00:00Z"},
     pending_payment: {amount_due:1000,currency:"usd"},
+    trial_end: "2030-01-04T00:00:00Z",
+    open_invoice: {id:"in_1",hosted_invoice_url:"https://invoice.stripe.com/i/in_1",amount_due:1000,currency:"usd"},
     payment_method: {
       brand: "visa",
       last4: "4242",

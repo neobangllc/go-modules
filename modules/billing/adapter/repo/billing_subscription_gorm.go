@@ -55,6 +55,7 @@ func (r *SubscriptionRepo) UpsertSnapshot(ctx context.Context, userID, provider 
 		CancelAtPeriodEnd:      snapshot.CancelAtPeriodEnd,
 		PeriodStart:            snapshot.PeriodStart,
 		PeriodEnd:              snapshot.PeriodEnd,
+		TrialEnd:               snapshot.TrialEnd,
 		CancelEffectiveAt:      snapshot.CancelEffectiveAt,
 		SnapshotOccurredAt:     &occurredAt,
 		SnapshotEventID:        strings.TrimSpace(providerEventID),
@@ -142,6 +143,13 @@ func (r *SubscriptionRepo) UpsertSnapshot(ctx context.Context, userID, provider 
 					Column: clause.Column{Name: "period_start"},
 					Value: gorm.Expr(
 						`CASE WHEN `+freshSQL+` THEN (CASE WHEN `+sameSubSQL+` THEN COALESCE(excluded.period_start, billing_subscriptions.period_start) ELSE excluded.period_start END) ELSE COALESCE(billing_subscriptions.period_start, excluded.period_start) END`,
+						freshVars...,
+					),
+				},
+				{
+					Column: clause.Column{Name: "trial_end"},
+					Value: gorm.Expr(
+						`CASE WHEN `+freshSQL+` THEN (CASE WHEN `+sameSubSQL+` THEN COALESCE(excluded.trial_end, billing_subscriptions.trial_end) ELSE excluded.trial_end END) ELSE COALESCE(billing_subscriptions.trial_end, excluded.trial_end) END`,
 						freshVars...,
 					),
 				},

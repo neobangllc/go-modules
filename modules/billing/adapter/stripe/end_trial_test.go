@@ -115,8 +115,8 @@ func TestEndTrialNow_PaidSuccessAndIdempotencyKey(t *testing.T) {
 	if got := updateForm.Get("trial_end"); got != "now" {
 		t.Fatalf("trial_end = %q, want now", got)
 	}
-	if got := updateForm.Get("payment_behavior"); got != "allow_incomplete" {
-		t.Fatalf("payment_behavior = %q, want allow_incomplete", got)
+	if got := updateForm.Get("payment_behavior"); got != "pending_if_incomplete" {
+		t.Fatalf("payment_behavior = %q, want pending_if_incomplete", got)
 	}
 	if updateForm.Has("cancel_at_period_end") || updateForm.Has("cancel_at") {
 		t.Fatalf("unexpected cancel fields on non-canceling trial: %v", updateForm)
@@ -125,7 +125,7 @@ func TestEndTrialNow_PaidSuccessAndIdempotencyKey(t *testing.T) {
 	if !slices.Contains(expands, "latest_invoice") || !slices.Contains(expands, "latest_invoice.payment_intent") {
 		t.Fatalf("expand = %v, want latest_invoice and latest_invoice.payment_intent", expands)
 	}
-	wantKey := stableIdempotencyKey("end-trial", "sub_trial", "1798156800")
+	wantKey := stableIdempotencyKey("end-trial", "sub_trial", "1798156800", "")
 	if idempotencyKey != wantKey {
 		t.Fatalf("Idempotency-Key = %q, want %q", idempotencyKey, wantKey)
 	}
@@ -218,7 +218,7 @@ func TestEndTrialNow_ClearsCancelAtPeriodEndDuringTrial(t *testing.T) {
 
 func TestEndTrialNow_ClearsCancelAtTimestampDuringTrial(t *testing.T) {
 	trialEnd := time.Date(2026, 12, 25, 0, 0, 0, 0, time.UTC).Unix()
-	var updateForm url.Values
+	var updateForms []url.Values
 
 	p := stripeMock(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -234,7 +234,7 @@ func TestEndTrialNow_ClearsCancelAtTimestampDuringTrial(t *testing.T) {
 				"items":     map[string]any{"data": []any{map[string]any{"id": "si_1", "price": map[string]any{"id": "price_pro_m"}}}},
 			})
 		case http.MethodPost:
-			updateForm = readForm(t, r)
+			updateForms = append(updateForms, readForm(t, r))
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"id":                   "sub_trial_cancel_at",
 				"object":               "subscription",
@@ -258,11 +258,17 @@ func TestEndTrialNow_ClearsCancelAtTimestampDuringTrial(t *testing.T) {
 	if _, err := p.EndTrialNow(context.Background(), "sub_trial_cancel_at"); err != nil {
 		t.Fatalf("EndTrialNow: %v", err)
 	}
-	if !updateForm.Has("cancel_at") || updateForm.Get("cancel_at") != "" {
-		t.Fatalf("cancel_at = %q (present=%v), want empty string", updateForm.Get("cancel_at"), updateForm.Has("cancel_at"))
+	// pending_if_incomplete rejects cancel_at, so it is cleared in its own
+	// update before the trial is ended.
+	if len(updateForms) != 2 {
+		t.Fatalf("updates = %d, want 2 (clear cancel_at, then end trial)", len(updateForms))
 	}
-	if updateForm.Has("cancel_at_period_end") {
-		t.Fatalf("must not send cancel_at_period_end alongside cancel_at: %v", updateForm)
+	clear, end := updateForms[0], updateForms[1]
+	if !clear.Has("cancel_at") || clear.Get("cancel_at") != "" || clear.Has("trial_end") || clear.Has("payment_behavior") {
+		t.Fatalf("clear update = %v, want only cancel_at=\"\"", clear)
+	}
+	if end.Has("cancel_at") || end.Has("cancel_at_period_end") || end.Get("trial_end") != "now" || end.Get("payment_behavior") != "pending_if_incomplete" {
+		t.Fatalf("end-trial update = %v", end)
 	}
 }
 

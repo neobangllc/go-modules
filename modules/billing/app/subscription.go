@@ -39,8 +39,12 @@ func (s *SubscriptionService) WithSubscriptions(subs port.SubscriptionRepository
 // CancelResult describes when a cancellation will take effect.
 type CancelResult struct {
 	ProviderSubscriptionID string
-	Mode                   domain.CancelMode
-	EffectiveAt            *time.Time
+	// Mode is the requested mode, or domain.CancelImmediately when an unpaid
+	// subscription was ended at once.
+	Mode        domain.CancelMode
+	EffectiveAt *time.Time
+	// Snapshot is the subscription after the cancellation, when known.
+	Snapshot *domain.SubscriptionSnapshot
 }
 
 // ChangeResult describes an in-place subscription mutation.
@@ -53,6 +57,12 @@ type ChangeResult struct {
 // Cancel schedules a cancellation. The subscription remains active until
 // the effective time; a SubscriptionCanceling event is published so
 // listeners can revoke benefits incrementally if desired.
+//
+// An unpaid subscription (past_due, or unpaid / payment_failed) has no paid
+// period to keep, so it is ended at once instead: the provider cancels it and
+// voids its open invoices so nothing more is charged, the canceled snapshot is
+// stored, and SubscriptionCanceled is published. The requested mode is
+// ignored in that case and the result's Mode is domain.CancelImmediately.
 func (s *SubscriptionService) Cancel(ctx context.Context, userID string, mode domain.CancelMode) (*CancelResult, error) {
 	userID = strings.TrimSpace(userID)
 	if !mode.Valid() {
@@ -71,6 +81,11 @@ func (s *SubscriptionService) Cancel(ctx context.Context, userID string, mode do
 	current, err := s.provider.GetSubscription(ctx, subID)
 	if err != nil {
 		return nil, err
+	}
+	if current != nil && subscriptionUnpaid(current.Status) {
+		if canceler, ok := s.provider.(port.ImmediateCanceler); ok {
+			return s.cancelNow(ctx, userID, cust, subID, canceler)
+		}
 	}
 	if current != nil && (current.ScheduledChange != nil || current.PendingPayment != nil) {
 		return nil, domain.ErrPendingSubscriptionChange
@@ -111,6 +126,60 @@ func (s *SubscriptionService) Cancel(ctx context.Context, userID string, mode do
 		ProviderSubscriptionID: subID,
 		Mode:                   mode,
 		EffectiveAt:            effectiveAt,
+		Snapshot:               snap,
+	}, nil
+}
+
+// subscriptionUnpaid reports a subscription whose current period was never
+// paid: Stripe is retrying (past_due) or has given up (unpaid).
+func subscriptionUnpaid(status domain.SubscriptionStatus) bool {
+	return status == domain.StatusPastDue || status == domain.StatusPaymentFailed
+}
+
+func (s *SubscriptionService) cancelNow(ctx context.Context, userID string, cust port.Customer, subID string, canceler port.ImmediateCanceler) (*CancelResult, error) {
+	snap, err := canceler.CancelSubscriptionNow(ctx, subID)
+	if err != nil {
+		return nil, err
+	}
+	if snap == nil {
+		snap = &domain.SubscriptionSnapshot{ProviderSubscriptionID: subID, ProviderCustomerID: cust.ProviderCustomerID}
+	}
+	snap.Status = domain.StatusCanceled
+	if snap.ProviderSubscriptionID == "" {
+		snap.ProviderSubscriptionID = subID
+	}
+	if snap.ProviderCustomerID == "" {
+		snap.ProviderCustomerID = cust.ProviderCustomerID
+	}
+	if snap.ProductType == "" {
+		snap.ProductType = domain.ProductSubscription
+	}
+	now := time.Now().UTC()
+	eventID := "cancel_now:" + subID
+	if s.subs != nil {
+		if _, err := s.subs.UpsertSnapshot(ctx, userID, s.provider.Name(), *snap, now, eventID); err != nil {
+			return nil, fmt.Errorf("billing: persist canceled snapshot: %w", err)
+		}
+	}
+	if err := s.bus.Publish(ctx, event.Envelope{
+		Kind:            event.KindSubscriptionCanceled,
+		UserID:          userID,
+		Provider:        s.provider.Name(),
+		ProviderEventID: eventID,
+		OccurredAt:      now,
+		Payload: event.SubscriptionCanceled{
+			ProviderSubscriptionID: subID,
+			ProviderCustomerID:     snap.ProviderCustomerID,
+			Snapshot:               *snap,
+		},
+	}); err != nil {
+		return nil, fmt.Errorf("billing: publish subscription canceled event: %w", err)
+	}
+	return &CancelResult{
+		ProviderSubscriptionID: subID,
+		Mode:                   domain.CancelImmediately,
+		EffectiveAt:            &now,
+		Snapshot:               snap,
 	}, nil
 }
 
@@ -226,6 +295,10 @@ func (s *SubscriptionService) Reactivate(ctx context.Context, userID string) (st
 
 func subscriptionCanReactivate(snapshot domain.SubscriptionSnapshot, now time.Time) bool {
 	if snapshot.Status == domain.StatusCanceling {
+		// Legacy snapshot value.
+		return true
+	}
+	if snapshot.CancelAtPeriodEnd && (snapshot.Status == domain.StatusActive || snapshot.Status == domain.StatusTrialing) {
 		return true
 	}
 	if snapshot.CancelEffectiveAt == nil || !snapshot.CancelEffectiveAt.After(now) {
@@ -520,7 +593,7 @@ func isSnapshotTrialing(snapshot *domain.SubscriptionSnapshot, now time.Time) bo
 	if snapshot.Status == domain.StatusTrialing {
 		return true
 	}
-	// A trialing subscription with a pending cancellation is normalized to
+	// Legacy snapshots folded a trial with a pending cancellation into
 	// StatusCanceling, so check its remaining trial end timestamp.
 	return snapshot.Status == domain.StatusCanceling && snapshot.TrialEnd != nil && snapshot.TrialEnd.After(now)
 }

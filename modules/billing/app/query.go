@@ -25,11 +25,15 @@ type SubscriptionView struct {
 	Status            domain.SubscriptionStatus `json:"status"`
 	Interval          domain.BillingInterval    `json:"billing_cycle"`
 	CurrentPeriodEnd  string                    `json:"current_period_end,omitempty"`
+	TrialEnd          string                    `json:"trial_end,omitempty"`
 	CancelAtPeriodEnd bool                      `json:"cancel_at_period_end"`
 	CancelEffectiveAt string                    `json:"effective_cancel_at,omitempty"`
 	ScheduledChange   *domain.ScheduledChange   `json:"scheduled_change,omitempty"`
 	PendingPayment    *domain.PendingPayment    `json:"pending_payment,omitempty"`
-	PaymentMethod     *domain.PaymentMethodCard `json:"payment_method,omitempty"`
+	// OpenInvoice is the unpaid latest invoice (e.g. a past_due renewal) with
+	// its hosted payment URL.
+	OpenInvoice   *domain.OpenInvoice       `json:"open_invoice,omitempty"`
+	PaymentMethod *domain.PaymentMethodCard `json:"payment_method,omitempty"`
 }
 
 // GetSubscription returns the current snapshot for a user.
@@ -57,6 +61,10 @@ func (s *QueryService) GetSubscription(ctx context.Context, userID string) (*Sub
 			}
 			view.ScheduledChange = snap.ScheduledChange
 			view.PendingPayment = snap.PendingPayment
+			view.OpenInvoice = snap.OpenInvoice
+			if snap.TrialEnd != nil {
+				view.TrialEnd = snap.TrialEnd.UTC().Format("2006-01-02T15:04:05Z07:00")
+			}
 			view.Plan = snap.Plan
 			view.Status = snap.Status
 			view.Interval = snap.Interval

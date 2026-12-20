@@ -130,8 +130,8 @@ test("a new pending payment after removal blocks the replacement", async () => {
 });
 
 test("ongoing subscriptions offer Cancel or Renew regardless of a scheduled plan", () => {
-  for (const sub of [pro, scheduled, { ...pro, status: "past_due" }]) assert.equal(subscriptionRenewalAction(sub), "cancel");
-  for (const sub of [canceled, { ...pro, status: "canceling" }, { ...pro, effective_cancel_at: "2026-11-01T00:00:00Z" }]) assert.equal(subscriptionRenewalAction(sub), "renew");
+  for (const sub of [pro, scheduled, { ...pro, status: "trialing" }]) assert.equal(subscriptionRenewalAction(sub), "cancel");
+  for (const sub of [canceled, { ...pro, status: "canceling" }, { ...pro, status: "trialing", cancel_at_period_end: true }, { ...pro, effective_cancel_at: "2026-11-01T00:00:00Z" }]) assert.equal(subscriptionRenewalAction(sub), "renew");
   for (const sub of [null, { plan: "free", status: "inactive" }, { plan: "lifetime", status: "active" }, { ...pro, status: "canceled" }]) assert.equal(subscriptionRenewalAction(sub), null);
 });
 
@@ -214,4 +214,24 @@ test("annual confirmation still rejects price changes and material renewal-date 
     });
     assert.equal(result?.state,"review");
   }
+});
+
+test("an unpaid subscription is ended now, even with a pending payment or a legacy cancel flag", () => {
+  for (const status of ["past_due", "unpaid", "payment_failed"]) {
+    assert.equal(subscriptionRenewalAction({ ...pro, status }), "cancel_now");
+    assert.equal(subscriptionRenewalAction({ ...pro, status, cancel_at_period_end: true }), "cancel_now");
+  }
+});
+
+test("ending an unpaid subscription cancels without touching the schedule or pending payment", async () => {
+  let snapshot: SubscriptionView = { ...scheduled, status: "past_due", pending_payment: { amount_due: 4500, currency: "usd" } };
+  const calls: string[] = [];
+  const result = await cancelRenewalForSubscription({
+    load: async () => { calls.push("read"); return snapshot; },
+    removeSchedule: async () => { calls.push("remove schedule"); },
+    cancel: async () => { calls.push("cancel now"); snapshot = { ...pro, status: "canceled" }; },
+    current: () => true
+  });
+  assert.equal(result?.state, "ended");
+  assert.deepEqual(calls, ["read", "cancel now", "read"]);
 });

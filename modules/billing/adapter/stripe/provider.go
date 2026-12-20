@@ -429,6 +429,81 @@ func (p *Provider) CancelSubscription(ctx context.Context, subID string, mode do
 	return nil
 }
 
+// CancelSubscriptionNow ends the subscription at once without a final
+// invoice or proration, then voids its invoices that are still open so the
+// customer can no longer be charged for them. Stripe stops retrying an open
+// invoice when the subscription is canceled but leaves it payable
+// (verified in the Stripe sandbox, 2026-12-20).
+func (p *Provider) CancelSubscriptionNow(ctx context.Context, subID string) (*domain.SubscriptionSnapshot, error) {
+	if !p.cfg.Enabled {
+		return nil, domain.ErrProviderDisabled
+	}
+	subID = strings.TrimSpace(subID)
+	if subID == "" {
+		return nil, fmt.Errorf("%w: subscription_id required", domain.ErrInvalidInput)
+	}
+	readParams := &stripesdk.SubscriptionParams{Params: stripesdk.Params{Context: ctx}}
+	readParams.AddExpand("schedule")
+	current, err := subscription.Get(subID, readParams)
+	if err != nil {
+		return nil, fmt.Errorf("stripe: read subscription before immediate cancellation: %w", err)
+	}
+	if current.Status != stripesdk.SubscriptionStatusCanceled {
+		if current.Schedule != nil && current.Schedule.ID != "" && !isTerminalScheduleStatus(current.Schedule.Status) {
+			// A schedule owns the subscription; release it so the
+			// subscription itself can be canceled.
+			if _, err := subscriptionschedule.Release(current.Schedule.ID, &stripesdk.SubscriptionScheduleReleaseParams{Params: stripesdk.Params{Context: ctx}}); err != nil {
+				return nil, fmt.Errorf("stripe: release schedule before immediate cancellation: %w", err)
+			}
+		}
+		cancelParams := &stripesdk.SubscriptionCancelParams{
+			InvoiceNow: stripesdk.Bool(false),
+			Prorate:    stripesdk.Bool(false),
+		}
+		cancelParams.Context = ctx
+		current, err = subscription.Cancel(subID, cancelParams)
+		if err != nil {
+			return nil, fmt.Errorf("stripe: cancel subscription now: %w", err)
+		}
+	}
+	voided, err := p.voidOpenInvoices(ctx, subID)
+	if err != nil {
+		return nil, err
+	}
+	slog.InfoContext(ctx, "stripe: subscription canceled immediately", "subscription_id", subID, "voided_invoices", voided)
+	snap := p.snapshotFromSubscription(current)
+	snap.Status = domain.StatusCanceled
+	snap.OpenInvoice = nil
+	snap.PendingPayment = nil
+	return snap, nil
+}
+
+// voidOpenInvoices voids every open invoice of the subscription.
+func (p *Provider) voidOpenInvoices(ctx context.Context, subID string) (int, error) {
+	params := &stripesdk.InvoiceListParams{
+		Subscription: stripesdk.String(subID),
+		Status:       stripesdk.String(string(stripesdk.InvoiceStatusOpen)),
+	}
+	params.Context = ctx
+	params.Limit = stripesdk.Int64(100)
+	var ids []string
+	iter := invoice.List(params)
+	for iter.Next() {
+		if inv := iter.Invoice(); inv != nil && inv.ID != "" {
+			ids = append(ids, inv.ID)
+		}
+	}
+	if err := iter.Err(); err != nil {
+		return 0, fmt.Errorf("stripe: list open invoices: %w", err)
+	}
+	for _, id := range ids {
+		if _, err := invoice.VoidInvoice(id, &stripesdk.InvoiceVoidInvoiceParams{Params: stripesdk.Params{Context: ctx}}); err != nil {
+			return 0, fmt.Errorf("stripe: void invoice %s: %w", id, err)
+		}
+	}
+	return len(ids), nil
+}
+
 func (p *Provider) ChangeSubscription(ctx context.Context, subID string, in domain.SubscriptionChangeInput) (*domain.SubscriptionSnapshot, error) {
 	if !p.cfg.Enabled {
 		return nil, domain.ErrProviderDisabled
@@ -978,7 +1053,7 @@ func validSubscriptionScheduleID(schedule *stripesdk.SubscriptionSchedule) (stri
 func (p *Provider) snapshotFromSubscription(sub *stripesdk.Subscription) *domain.SubscriptionSnapshot {
 	snap := &domain.SubscriptionSnapshot{
 		ProviderSubscriptionID: sub.ID,
-		Status:                 normalizeStripeStatus(string(sub.Status), sub.CancelAtPeriodEnd || sub.CancelAt > 0),
+		Status:                 normalizeStripeStatus(string(sub.Status)),
 		CancelAtPeriodEnd:      sub.CancelAtPeriodEnd,
 	}
 	if sub.Customer != nil {
@@ -1025,6 +1100,17 @@ func (p *Provider) snapshotFromSubscription(sub *stripesdk.Subscription) *domain
 			snap.PendingPayment.InvoiceURL = sub.LatestInvoice.HostedInvoiceURL
 			snap.PendingPayment.AmountDue = sub.LatestInvoice.AmountDue
 			snap.PendingPayment.Currency = string(sub.LatestInvoice.Currency)
+		}
+	}
+	if inv := sub.LatestInvoice; inv != nil && inv.Status == stripesdk.InvoiceStatusOpen {
+		snap.OpenInvoice = &domain.OpenInvoice{
+			ID:                 inv.ID,
+			HostedURL:          inv.HostedInvoiceURL,
+			AmountDue:          inv.AmountDue,
+			Currency:           strings.ToLower(string(inv.Currency)),
+			BillingReason:      string(inv.BillingReason),
+			CreatedAt:          unixToTimePtr(inv.Created),
+			NextPaymentAttempt: unixToTimePtr(inv.NextPaymentAttempt),
 		}
 	}
 	if sub.Schedule != nil && !isTerminalScheduleStatus(sub.Schedule.Status) && sub.Schedule.CurrentPhase != nil {
@@ -1082,20 +1168,43 @@ func (p *Provider) EndTrialNow(ctx context.Context, subID string) (*domain.EndTr
 		return nil, err
 	}
 
+	// pending_if_incomplete: if the first payment fails or needs
+	// authentication, Stripe keeps the subscription as it is (still trialing,
+	// same trial end, same pending cancellation) and holds the change as a
+	// pending update until the invoice is paid or the update expires
+	// (verified in the Stripe sandbox, 2026-12-20). allow_incomplete would end
+	// the trial and leave the subscription past_due instead.
 	params := &stripesdk.SubscriptionParams{
 		TrialEndNow:     stripesdk.Bool(true),
-		PaymentBehavior: stripesdk.String("allow_incomplete"),
+		PaymentBehavior: stripesdk.String("pending_if_incomplete"),
 	}
 	// Clear pending cancellation if the user scheduled cancel while trialing.
 	// Stripe rejects sending cancel_at_period_end and cancel_at together.
+	// cancel_at_period_end=false joins the pending update (it applies only
+	// once the payment succeeds); pending_if_incomplete rejects cancel_at
+	// (sandbox, 2026-12-20), so an explicit cancel_at is cleared first in an
+	// update of its own: the user asked to start paying. It is not set again
+	// when that payment fails: the invoice can still be paid later, and a
+	// restored cancel_at would then end the subscription just paid for.
 	if current.CancelAtPeriodEnd {
 		params.CancelAtPeriodEnd = stripesdk.Bool(false)
 	} else if current.CancelAt > 0 {
-		params.AddExtra("cancel_at", "")
+		clearParams := &stripesdk.SubscriptionParams{}
+		clearParams.AddExtra("cancel_at", "")
+		clearParams.Context = ctx
+		if _, err := subscription.Update(subID, clearParams); err != nil {
+			return nil, fmt.Errorf("stripe: clear cancel_at before ending trial: %w", err)
+		}
 	}
 	params.AddExpand("latest_invoice")
 	params.AddExpand("latest_invoice.payment_intent")
-	params.SetIdempotencyKey(stableIdempotencyKey("end-trial", subID, strconv.FormatInt(current.TrialEnd, 10)))
+	// A failed attempt leaves trial_end unchanged, so the latest invoice
+	// (the failed one) keeps a later attempt from replaying its response.
+	latestInvoiceID := ""
+	if current.LatestInvoice != nil {
+		latestInvoiceID = current.LatestInvoice.ID
+	}
+	params.SetIdempotencyKey(stableIdempotencyKey("end-trial", subID, strconv.FormatInt(current.TrialEnd, 10), latestInvoiceID))
 	params.Context = ctx
 
 	updated, err := subscription.Update(subID, params)

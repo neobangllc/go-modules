@@ -155,7 +155,9 @@ func (p *Provider) translateEventContext(ctx context.Context, evtType string, da
 	case "customer.subscription.created":
 		snap := p.snapshotFromMap(data)
 		return []event.Envelope{mk(event.KindSubscriptionUpdated, event.SubscriptionUpdated{Snapshot: *snap})}, nil
-	case "customer.subscription.updated":
+	case "customer.subscription.updated",
+		"customer.subscription.pending_update_applied",
+		"customer.subscription.pending_update_expired":
 		return p.onSubscriptionUpdated(data, prevAttrs, mk), nil
 	case "customer.subscription.deleted":
 		snap := p.snapshotFromMap(data)
@@ -379,6 +381,18 @@ func (p *Provider) onSubscriptionUpdated(data map[string]any, prevAttrs map[stri
 	cancelAtPeriodEnd := getBool(data, "cancel_at_period_end")
 	cancelAt := getInt64(data, "cancel_at")
 
+	// A trial ended early whose first payment was held (pending update,
+	// EndTrialNow) and is now paid: Stripe applies the pending update and the
+	// subscription goes from trialing to active. That is the conversion
+	// EndTrial reports when the payment succeeds at once.
+	if snap.Status == domain.StatusActive && getString(prevAttrs, "status") == "trialing" && len(getMap(prevAttrs, "pending_update")) > 0 {
+		return []event.Envelope{mk(event.KindTrialConverted, event.TrialConverted{
+			Snapshot:  *snap,
+			InvoiceID: stripeObjectID(data, "latest_invoice"),
+			Currency:  strings.ToLower(strings.TrimSpace(getString(data, "currency"))),
+		})}
+	}
+
 	if (cancelAtPeriodEnd || cancelAt > 0) && snap.Status != domain.StatusCanceled && snap.Status != domain.StatusIncompleteExpired {
 		var mode domain.CancelMode
 		if cancelAt > 0 {
@@ -409,7 +423,7 @@ func (p *Provider) snapshotFromMap(data map[string]any) *domain.SubscriptionSnap
 	snap := &domain.SubscriptionSnapshot{
 		ProviderSubscriptionID: getString(data, "id"),
 		ProviderCustomerID:     getString(data, "customer"),
-		Status:                 normalizeStripeStatus(getString(data, "status"), cancelAtPeriodEnd || cancelAt > 0),
+		Status:                 normalizeStripeStatus(getString(data, "status")),
 		CancelAtPeriodEnd:      cancelAtPeriodEnd,
 		PeriodStart:            unixToTimePtr(getInt64(data, "current_period_start")),
 		PeriodEnd:              unixToTimePtr(getInt64(data, "current_period_end")),
@@ -447,6 +461,13 @@ func (p *Provider) snapshotFromMap(data map[string]any) *domain.SubscriptionSnap
 	}
 	if snap.CancelEffectiveAt == nil && snap.CancelAtPeriodEnd {
 		snap.CancelEffectiveAt = snap.PeriodEnd
+	}
+	// A change waiting for its payment (payment_behavior=pending_if_incomplete,
+	// e.g. ending a trial early or an upgrade). The webhook carries the
+	// latest invoice only as an id, so the amount and payment URL are filled
+	// by provider reads (GetSubscription).
+	if pending := getMap(data, "pending_update"); len(pending) > 0 {
+		snap.PendingPayment = &domain.PendingPayment{ExpiresAt: unixToTimePtr(getInt64(pending, "expires_at"))}
 	}
 	return snap
 }
@@ -551,7 +572,13 @@ func extractUserHint(data map[string]any, evtType string) port.UserHint {
 }
 
 // normalizeStripeStatus maps Stripe's subscription status to our enum.
-func normalizeStripeStatus(stripeStatus string, cancellationPending bool) domain.SubscriptionStatus {
+//
+// A pending cancellation does not change the status: a trialing or active
+// subscription set to cancel stays trialing or active, and the cancellation is
+// carried by CancelAtPeriodEnd / CancelEffectiveAt. (Earlier versions folded
+// both into StatusCanceling, which lost whether the subscription was still in
+// its trial.)
+func normalizeStripeStatus(stripeStatus string) domain.SubscriptionStatus {
 	normalized := strings.ToLower(strings.TrimSpace(stripeStatus))
 	// Terminal provider states always win over a stale/historical cancel_at.
 	switch normalized {
@@ -559,9 +586,6 @@ func normalizeStripeStatus(stripeStatus string, cancellationPending bool) domain
 		return domain.StatusCanceled
 	case "incomplete_expired":
 		return domain.StatusIncompleteExpired
-	}
-	if cancellationPending && (normalized == "active" || normalized == "trialing") {
-		return domain.StatusCanceling
 	}
 	switch normalized {
 	case "active":

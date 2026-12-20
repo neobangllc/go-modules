@@ -108,6 +108,23 @@ type SubscriptionSnapshot struct {
 	CancelEffectiveAt      *time.Time
 	ScheduledChange        *ScheduledChange
 	PendingPayment         *PendingPayment
+	// OpenInvoice is the subscription's latest invoice while it is still
+	// unpaid (open), for example the failed renewal of a past_due
+	// subscription. Only provider reads that load the invoice set it.
+	OpenInvoice *OpenInvoice `json:",omitempty"`
+}
+
+// OpenInvoice is an unpaid invoice the customer can still pay.
+type OpenInvoice struct {
+	ID            string `json:"id"`
+	HostedURL     string `json:"hosted_invoice_url,omitempty"`
+	AmountDue     int64  `json:"amount_due"`
+	Currency      string `json:"currency"`
+	BillingReason string `json:"billing_reason,omitempty"`
+	// CreatedAt is when the invoice was issued (when the payment became due).
+	CreatedAt *time.Time `json:"created_at,omitempty"`
+	// NextPaymentAttempt is the provider's next automatic retry, if any.
+	NextPaymentAttempt *time.Time `json:"next_payment_attempt,omitempty"`
 }
 
 // PaymentMethodCard summarizes a default card on file.

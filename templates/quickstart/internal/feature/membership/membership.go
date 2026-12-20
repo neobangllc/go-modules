@@ -23,9 +23,11 @@ type View struct {
 	Reason     string     `json:"reason"`
 }
 
-// Evaluate defaults to no payment-failure grace period. Canceling retains paid
-// access until the earlier of the paid period end and explicit cancellation.
-// Missing dates, unknown states and expired periods fail closed.
+// Evaluate defaults to no payment-failure grace period. A subscription set to
+// cancel (trialing or active with cancel_at_period_end / cancel_effective_at;
+// "canceling" in rows not yet migrated) retains paid access until the earlier
+// of the paid period end and explicit cancellation. Missing dates, unknown
+// states and expired periods fail closed.
 func Evaluate(row domain.BillingSubscription, now time.Time) View {
 	v := View{Plan: "free", Reason: "membership_required"}
 	if row.Status != "active" && row.Status != "trialing" && row.Status != "canceling" {

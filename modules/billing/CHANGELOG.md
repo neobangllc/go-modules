@@ -7,6 +7,53 @@ top-level [VERSIONING.md](../../VERSIONING.md).
 
 ## [Unreleased]
 
+### Changed
+
+- **Stored status keeps the provider value.** A trialing or active subscription
+  set to cancel now stays `trialing` / `active`; the cancellation is carried only
+  by `cancel_at_period_end` / `cancel_effective_at`. Earlier versions folded both
+  into `canceling`, which lost whether the subscription was still in its trial.
+  `domain.StatusCanceling` is kept for rows not yet migrated. Readers that
+  checked `status == "canceling"` must check the cancel fields instead.
+- `SubscriptionService.EndTrial` / `Provider.EndTrialNow` use
+  `payment_behavior=pending_if_incomplete` instead of `allow_incomplete`. When
+  the first payment fails or needs authentication, the subscription stays
+  trialing (same trial end, same pending cancellation) with a
+  `PendingPayment`; it no longer turns `past_due`. Paying the invoice applies
+  the change (verified in the Stripe sandbox). The idempotency key also covers
+  the latest invoice, so a new attempt after a failed one is not a replay.
+  A pending `cancel_at_period_end` is cleared as part of the pending update
+  (only once paid); an explicit `cancel_at` is cleared in a separate update
+  first, because Stripe rejects `cancel_at` with `pending_if_incomplete`.
+- When that held payment is paid later, the `customer.subscription.updated`
+  webhook (trialing → active with a previous `pending_update`) is published as
+  `TrialConverted` instead of `SubscriptionUpdated`, like an immediate success.
+- `SubscriptionService.Cancel` ends an unpaid (`past_due` / `payment_failed`)
+  subscription immediately when the provider implements
+  `port.ImmediateCanceler`: it cancels without proration or a final invoice,
+  voids the subscription's open invoices, stores the canceled snapshot and
+  publishes `SubscriptionCanceled`. The result's `Mode` is the new
+  `domain.CancelImmediately` and `POST /stripe/subscription/cancel` answers
+  `status: "canceled"`, `cancel_type: "immediately"`. Trialing and active
+  subscriptions are still canceled at the period end.
+- `repo.AutoMigrate` also runs `repo.MigrateSubscriptionStatus` (idempotent).
+
+### Added
+
+- `billing_subscriptions.trial_end` column (`domain.BillingSubscription.TrialEnd`),
+  written from every snapshot.
+- `repo.MigrateSubscriptionStatus`: fills `trial_end` from the stored raw
+  snapshot and rewrites legacy `canceling` rows to `trialing` (trial not over)
+  or `active`.
+- `port.ImmediateCanceler`, implemented by `adapter/stripe.Provider.CancelSubscriptionNow`.
+- `domain.SubscriptionSnapshot.OpenInvoice` (`domain.OpenInvoice`: id, hosted URL,
+  amount, currency, billing reason, created, next retry) for an unpaid latest
+  invoice; `GET /stripe/subscription` returns it as `open_invoice`, plus `trial_end`.
+- Webhook snapshots carry `pending_update` as `PendingPayment` (expiry only), and
+  `customer.subscription.pending_update_applied` / `pending_update_expired` are
+  handled like `customer.subscription.updated`.
+- `CancelResult.Snapshot`.
+
 ## [v0.3.2] — 2026-12-19
 
 ### Added

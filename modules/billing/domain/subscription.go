@@ -25,6 +25,7 @@ type BillingSubscription struct {
 	CancelAtPeriodEnd      bool            `json:"cancel_at_period_end" gorm:"not null;default:false"`
 	PeriodStart            *time.Time      `json:"period_start,omitempty"`
 	PeriodEnd              *time.Time      `json:"period_end,omitempty"`
+	TrialEnd               *time.Time      `json:"trial_end,omitempty"`
 	CancelEffectiveAt      *time.Time      `json:"cancel_effective_at,omitempty"`
 	SnapshotOccurredAt     *time.Time      `json:"snapshot_occurred_at,omitempty" gorm:"index"`
 	SnapshotEventID        string          `json:"snapshot_event_id,omitempty" gorm:"type:varchar(255)"`

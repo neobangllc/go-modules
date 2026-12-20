@@ -28,7 +28,8 @@ import {
 import {
   CHECKOUT_REFRESH_DELAYS_MS,
   checkoutReturnStatus,
-  hasOngoingRecurringSubscription
+  hasOngoingRecurringSubscription,
+  stripeInvoiceURL
 } from "@/lib/billing-state";
 import { appEnv } from "@/lib/env";
 import { readBillingIntent, type BillingIntent } from "@/lib/billing-intent";
@@ -113,6 +114,7 @@ export default function BillingPage() {
   const ongoingRecurringSubscription = hasOngoingRecurringSubscription(subscription);
   const renewalAction = subscriptionRenewalAction(subscription);
   const cancellationPending = renewalAction === "renew";
+  const cancelNow = renewalAction === "cancel_now";
   const selectedLifetime = plan === "lifetime";
   const billingReady = capabilitiesState.status === "ready" && capabilitiesState.data.billing.enabled;
   const intentUnavailable = intentRequest !== null && (
@@ -404,7 +406,9 @@ export default function BillingPage() {
       setStatus(result.state === "unconfirmed"
         ? t({ en: "Confirming cancellation. Check your subscription status before trying again.", zh: "正在确认取消结果，请先核对订阅状态，避免重复操作。" })
         : result.state === "ended"
-          ? t({ en: "This subscription has ended.", zh: "此订阅已结束。" })
+          ? cancelNow
+            ? t({ en: "Subscription ended. The unpaid invoice was voided and you will not be charged again.", zh: "订阅已结束，未付账单已作废，之后不会再扣款。" })
+            : t({ en: "This subscription has ended.", zh: "此订阅已结束。" })
           : result.subscription.current_period_end
             ? t({ en: `Renewal canceled. Access continues until ${formatDate(result.subscription.current_period_end, dateLocale)}.`, zh: `已取消续费，权益保留至 ${formatDate(result.subscription.current_period_end, dateLocale)}。` })
             : t({ en: "Renewal canceled. Your current paid period remains available.", zh: "已取消续费，当前已付费周期内仍可使用。" }));
@@ -512,7 +516,7 @@ export default function BillingPage() {
           <div className={styles.summary}>
             <div className={styles.planIdentity}>
               <span className={styles.label}>{t({ en: "Current plan", zh: "当前套餐" })}</span>
-              <div className={styles.planHeading}><strong>{membership.data || subscription ? planName(membership.data?.plan || subscription?.plan) : "—"}</strong>{subscription && ongoingRecurringSubscription ? <span className={styles.status}>{statusName(subscription.status)}</span> : null}</div>
+              <div className={styles.planHeading}><strong>{membership.data || subscription ? planName(membership.data?.plan || subscription?.plan) : "—"}</strong>{subscription && ongoingRecurringSubscription ? <span className={styles.status}>{statusName(cancellationPending ? "canceling" : subscription.status)}</span> : null}</div>
               {subscription && ongoingRecurringSubscription ? <p>{intervalName(subscription.billing_cycle)} · {cancellationPending ? t({ en: "Access until", zh: "权益保留至" }) : subscription.pending_payment || ["past_due", "incomplete", "unpaid", "payment_failed", "trialing"].includes(subscription.status) ? t({ en: "Current period ends", zh: "本期结束" }) : t({ en: "Next renewal", zh: "下次续费" })} {formatDate(subscription.effective_cancel_at || subscription.current_period_end, dateLocale)}</p> : null}
               {hasLifetime ? <p>{t({ en: "Lifetime access", zh: "永久有效" })}</p> : null}
             </div>
@@ -536,14 +540,32 @@ export default function BillingPage() {
                   <p>{planName(subscription.scheduled_change.plan)} · {intervalName(subscription.scheduled_change.billing_cycle)} · {formatDate(subscription.scheduled_change.effective_at, dateLocale)}</p>
                 </div>
               ) : null}
+              {cancelNow ? (
+                <div className={styles.stateCard} role="status">
+                  <strong>{t({ en: "The last payment did not go through", zh: "上次扣款没有成功" })}</strong>
+                  <p>{t({ en: "Paid features are paused until the invoice is paid. Pay it to restore your plan, or end the subscription.", zh: "付清账单前付费功能暂停。付款后马上恢复套餐，也可以结束订阅。" })}</p>
+                  {stripeInvoiceURL(subscription.open_invoice?.hosted_invoice_url) ? <a className="button primary" href={stripeInvoiceURL(subscription.open_invoice?.hosted_invoice_url)!} target="_blank" rel="noopener noreferrer">{t({ en: "Pay invoice", zh: "去付款" })}</a> : null}
+                </div>
+              ) : null}
               {cancellationPending ? <p className={styles.stateNote}>{t(billingText.canceledRenewal)}</p> : null}
           </> : null}
               <div className={`button-row ${styles.manageActions}`}>
                 {primaryPlanControl()}
                 {!hasLifetime && renewalAction === "renew" ? <button className="button" disabled={baseActionDisabled} onClick={() => void handleReactivate()}>{busy === "reactivate" ? t({ en: "Renewing…", zh: "恢复中…" }) : t({ en: "Renew", zh: "恢复续费" })}</button> : null}
-                {!hasLifetime && renewalAction === "cancel" ? <button ref={cancelTriggerRef} className={`button ${styles.cancelTrigger}`} disabled={baseActionDisabled} aria-expanded={cancelConfirmOpen} aria-controls="cancel-renewal-confirmation" onClick={() => setCancelConfirmOpen(value => !value)}>{t({ en: "Cancel subscription", zh: "取消订阅" })}</button> : null}
+                {!hasLifetime && (renewalAction === "cancel" || cancelNow) ? <button ref={cancelTriggerRef} className={`button ${styles.cancelTrigger}`} disabled={baseActionDisabled} aria-expanded={cancelConfirmOpen} aria-controls="cancel-renewal-confirmation" onClick={() => setCancelConfirmOpen(value => !value)}>{cancelNow ? t({ en: "End subscription now", zh: "立即结束订阅" }) : t({ en: "Cancel subscription", zh: "取消订阅" })}</button> : null}
               </div>
-              {subscription && !hasLifetime && cancelConfirmOpen && ongoingRecurringSubscription && !cancellationPending ? (
+              {subscription && !hasLifetime && cancelConfirmOpen && cancelNow ? (
+                <div id="cancel-renewal-confirmation" className={styles.confirmation} role="group" aria-labelledby="cancel-renewal-title">
+                  <h3 id="cancel-renewal-title">{t({ en: "End this subscription now?", zh: "确认立即结束订阅？" })}</h3>
+                  <p>{t({ en: "The last payment did not go through, so there is no paid period left. Ending now switches you to the free plan immediately, voids the unpaid invoice, and stops all further charges.", zh: "上一次扣款没有成功，没有已付费的周期可保留。立即结束后马上回到免费版，未付账单作废，之后不会再扣款。" })}</p>
+                  <p>{t({ en: "Existing credits are kept under their original expiry rules.", zh: "已有积分保留，原有效期照常。" })}</p>
+                  <div className="button-row">
+                    <button className="button" disabled={busy !== ""} onClick={() => { setCancelConfirmOpen(false); cancelTriggerRef.current?.focus(); }}>{t({ en: "Keep subscription", zh: "暂不结束" })}</button>
+                    <button className="button danger" disabled={baseActionDisabled} onClick={() => void handleCancel()}>{busy === "cancel" ? t({ en: "Ending…", zh: "结束中…" }) : t({ en: "End subscription now", zh: "立即结束订阅" })}</button>
+                  </div>
+                </div>
+              ) : null}
+              {subscription && !hasLifetime && cancelConfirmOpen && ongoingRecurringSubscription && !cancellationPending && !cancelNow ? (
                 <div id="cancel-renewal-confirmation" className={styles.confirmation} role="group" aria-labelledby="cancel-renewal-title">
                   <h3 id="cancel-renewal-title">{t({ en: "Cancel your next renewal?", zh: "确认取消后续续费？" })}</h3>
                   <p>{subscription.current_period_end
