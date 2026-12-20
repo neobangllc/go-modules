@@ -57,10 +57,10 @@ func TestVerifyAndParseWebhook_DisabledProvider(t *testing.T) {
 }
 
 func TestNormalizeStripeStatus_PreservesTerminalIncompleteExpired(t *testing.T) {
-	if got := normalizeStripeStatus("incomplete_expired", false); got != domain.StatusIncompleteExpired {
+	if got := normalizeStripeStatus("incomplete_expired"); got != domain.StatusIncompleteExpired {
 		t.Fatalf("status = %q, want %q", got, domain.StatusIncompleteExpired)
 	}
-	if got := normalizeStripeStatus("canceled", true); got != domain.StatusCanceled {
+	if got := normalizeStripeStatus("canceled"); got != domain.StatusCanceled {
 		t.Fatalf("terminal status = %q, want %q", got, domain.StatusCanceled)
 	}
 }
@@ -141,7 +141,7 @@ func TestVerifyAndParseWebhook_SubscriptionUpdated_ExplicitCancelAt(t *testing.T
 		t.Fatalf("envelopes = %+v, want canceling", res.Envelopes)
 	}
 	canceling := res.Envelopes[0].Payload.(event.SubscriptionCanceling)
-	if canceling.Mode != domain.CancelIn3Days || canceling.Snapshot.Status != domain.StatusCanceling || canceling.Snapshot.CancelAtPeriodEnd {
+	if canceling.Mode != domain.CancelIn3Days || canceling.Snapshot.Status != domain.StatusActive || canceling.Snapshot.CancelAtPeriodEnd {
 		t.Fatalf("canceling payload = %+v", canceling)
 	}
 	want := time.Unix(1700259200, 0).UTC()

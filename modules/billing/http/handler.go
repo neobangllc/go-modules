@@ -261,7 +261,8 @@ type portalSessionRequest struct {
 	ReturnURL string `json:"return_url"`
 }
 
-// CancelSubscription schedules cancellation.
+// CancelSubscription schedules cancellation, or ends an unpaid
+// (past_due) subscription immediately (cancel_type "immediately").
 func (h *Handler) CancelSubscription(c *gin.Context) {
 	userID, ok := h.userID(c)
 	if !ok {
@@ -283,12 +284,18 @@ func (h *Handler) CancelSubscription(c *gin.Context) {
 		return
 	}
 	msg := "subscription will be cancelled at the end of the billing period"
-	if mode == domain.CancelIn3Days {
+	status := "cancelling"
+	switch res.Mode {
+	case domain.CancelIn3Days:
 		msg = "subscription will be cancelled in 3 days"
+	case domain.CancelImmediately:
+		// An unpaid subscription is ended at once and its open invoices voided.
+		msg = "unpaid subscription cancelled immediately; open invoices voided"
+		status = "canceled"
 	}
 	resp := gin.H{
-		"status":      "cancelling",
-		"cancel_type": string(mode),
+		"status":      status,
+		"cancel_type": string(res.Mode),
 		"message":     msg,
 	}
 	if res.EffectiveAt != nil {

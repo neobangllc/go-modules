@@ -115,6 +115,13 @@ type UserHint struct {
 	ProviderSubscriptionID string
 }
 
+// ImmediateCanceler is an optional provider capability: end a subscription
+// now and void its open invoices. SubscriptionService.Cancel uses it for an
+// unpaid (past_due / unpaid) subscription.
+type ImmediateCanceler interface {
+	CancelSubscriptionNow(ctx context.Context, providerSubscriptionID string) (*domain.SubscriptionSnapshot, error)
+}
+
 // ScheduledChangeCanceler is an optional provider capability.
 type ScheduledChangeCanceler interface {
 	CancelScheduledChange(ctx context.Context, subscriptionID string) error

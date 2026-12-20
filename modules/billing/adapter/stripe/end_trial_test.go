@@ -115,8 +115,8 @@ func TestEndTrialNow_PaidSuccessAndIdempotencyKey(t *testing.T) {
 	if got := updateForm.Get("trial_end"); got != "now" {
 		t.Fatalf("trial_end = %q, want now", got)
 	}
-	if got := updateForm.Get("payment_behavior"); got != "allow_incomplete" {
-		t.Fatalf("payment_behavior = %q, want allow_incomplete", got)
+	if got := updateForm.Get("payment_behavior"); got != "pending_if_incomplete" {
+		t.Fatalf("payment_behavior = %q, want pending_if_incomplete", got)
 	}
 	if updateForm.Has("cancel_at_period_end") || updateForm.Has("cancel_at") {
 		t.Fatalf("unexpected cancel fields on non-canceling trial: %v", updateForm)
@@ -125,7 +125,7 @@ func TestEndTrialNow_PaidSuccessAndIdempotencyKey(t *testing.T) {
 	if !slices.Contains(expands, "latest_invoice") || !slices.Contains(expands, "latest_invoice.payment_intent") {
 		t.Fatalf("expand = %v, want latest_invoice and latest_invoice.payment_intent", expands)
 	}
-	wantKey := stableIdempotencyKey("end-trial", "sub_trial", "1798156800")
+	wantKey := stableIdempotencyKey("end-trial", "sub_trial", "1798156800", "")
 	if idempotencyKey != wantKey {
 		t.Fatalf("Idempotency-Key = %q, want %q", idempotencyKey, wantKey)
 	}

@@ -651,7 +651,7 @@ func TestGetSubscription(t *testing.T) {
 	}
 }
 
-func TestSnapshotFromSubscription_ExplicitCancelAtIsCanceling(t *testing.T) {
+func TestSnapshotFromSubscription_ExplicitCancelAtKeepsStripeStatus(t *testing.T) {
 	p := NewProvider(newTestConfig())
 	cancelAt := time.Now().Add(72 * time.Hour).UTC().Truncate(time.Second)
 	snap := p.snapshotFromSubscription(&stripesdk.Subscription{
@@ -660,8 +660,8 @@ func TestSnapshotFromSubscription_ExplicitCancelAtIsCanceling(t *testing.T) {
 		CancelAt:          cancelAt.Unix(),
 		CancelAtPeriodEnd: false,
 	})
-	if snap.Status != domain.StatusCanceling || snap.CancelAtPeriodEnd {
-		t.Fatalf("snapshot = %+v, want canceling with cancel_at_period_end=false", snap)
+	if snap.Status != domain.StatusActive || snap.CancelAtPeriodEnd {
+		t.Fatalf("snapshot = %+v, want active with cancel_at_period_end=false", snap)
 	}
 	if snap.CancelEffectiveAt == nil || !snap.CancelEffectiveAt.Equal(cancelAt) {
 		t.Fatalf("cancel effective at = %v, want %v", snap.CancelEffectiveAt, cancelAt)

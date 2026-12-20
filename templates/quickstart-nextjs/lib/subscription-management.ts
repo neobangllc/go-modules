@@ -65,8 +65,23 @@ export async function confirmPlanSelection<T>(reviewed: {
   return deps.current() ? { state: "submitted", result } : null;
 }
 
-export function subscriptionRenewalAction(subscription: SubscriptionView | null): "cancel" | "renew" | null {
+const UNPAID_STATUSES = new Set(["past_due", "unpaid", "payment_failed"]);
+
+/** An unpaid (past due) subscription has no paid period to keep: cancelling ends it now. */
+export function isUnpaidSubscription(subscription: Pick<SubscriptionView, "status"> | null | undefined): boolean {
+  return Boolean(subscription && UNPAID_STATUSES.has(subscription.status.trim().toLowerCase()));
+}
+
+/**
+ * "cancel" stops renewal at the period (or trial) end; "cancel_now" ends an
+ * unpaid subscription immediately and voids its unpaid invoice; "renew"
+ * clears a pending cancellation. The status keeps the provider value
+ * (trialing, active, ...): a pending cancellation is only the
+ * cancel_at_period_end / effective_cancel_at fields ("canceling" is legacy).
+ */
+export function subscriptionRenewalAction(subscription: SubscriptionView | null): "cancel" | "cancel_now" | "renew" | null {
   if (!subscription || !hasOngoingRecurringSubscription(subscription)) return null;
+  if (isUnpaidSubscription(subscription)) return "cancel_now";
   return subscription.cancel_at_period_end || subscription.effective_cancel_at || subscription.status.trim().toLowerCase() === "canceling" ? "renew" : "cancel";
 }
 
@@ -116,6 +131,15 @@ export async function cancelRenewalForSubscription(deps: ScheduleDependencies & 
   if (!deps.current()) return null;
   if (subscriptionRenewalAction(latest) === "renew") return { state: "canceled", subscription: latest };
   if (!subscriptionRenewalAction(latest)) return { state: "ended", subscription: latest };
+  if (subscriptionRenewalAction(latest) === "cancel_now") {
+    // The server ends an unpaid subscription at once (and voids its unpaid
+    // invoice); a pending change or schedule goes with it.
+    await deps.cancel();
+    if (!deps.current()) return null;
+    latest = await deps.load();
+    if (!deps.current()) return null;
+    return { state: subscriptionRenewalAction(latest) ? "unconfirmed" : "ended", subscription: latest };
+  }
   if (latest.pending_payment) return { state: "blocked", subscription: latest };
   if (latest.scheduled_change) {
     await deps.removeSchedule();

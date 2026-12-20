@@ -5,6 +5,17 @@ package's `CHANGELOG.md`; versioning rules are in [VERSIONING.md](VERSIONING.md)
 
 ## [Unreleased]
 
+### Changed
+
+- `modules/billing`: stored subscription status keeps Stripe's value (no more
+  `canceling`; the cancellation is `cancel_at_period_end`); ending a trial early
+  no longer ends the trial when the payment fails (`pending_if_incomplete`);
+  cancelling an unpaid (`past_due`) subscription ends it now and voids its open
+  invoices. New `billing_subscriptions.trial_end` column and an idempotent data
+  migration (`repo.MigrateSubscriptionStatus`, run by `repo.AutoMigrate`).
+- `templates/quickstart-nextjs`: past-due subscriptions offer "End subscription
+  now" instead of cancelling at the period end.
+
 ## [v0.3.2] — 2026-12-19
 
 Auth and billing fixes, additive billing capabilities, and quickstart-nextjs
