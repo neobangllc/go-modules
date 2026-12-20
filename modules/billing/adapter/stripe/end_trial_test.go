@@ -422,8 +422,8 @@ func TestPreviewEndTrial_SuccessAndClearsCancelFlag(t *testing.T) {
 					},
 				},
 			})
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/invoices/upcoming":
-			upcomingQuery = r.URL.Query()
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/invoices/create_preview":
+			upcomingQuery = readForm(t, r)
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"object":       "invoice",
 				"currency":     "usd",
@@ -453,11 +453,11 @@ func TestPreviewEndTrial_SuccessAndClearsCancelFlag(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PreviewEndTrial: %v", err)
 	}
-	if upcomingQuery.Get("subscription_trial_end") != "now" {
-		t.Fatalf("subscription_trial_end = %q, want now", upcomingQuery.Get("subscription_trial_end"))
+	if upcomingQuery.Get("subscription_details[trial_end]") != "now" || upcomingQuery.Get("subscription") != "sub_trial" {
+		t.Fatalf("preview form = %v, want subscription and subscription_details[trial_end]=now", upcomingQuery)
 	}
-	if upcomingQuery.Get("subscription_cancel_at_period_end") != "false" {
-		t.Fatalf("subscription_cancel_at_period_end = %q, want false", upcomingQuery.Get("subscription_cancel_at_period_end"))
+	if upcomingQuery.Get("subscription_details[cancel_at_period_end]") != "false" {
+		t.Fatalf("subscription_details[cancel_at_period_end] = %q, want false", upcomingQuery.Get("subscription_details[cancel_at_period_end]"))
 	}
 	if preview.Plan != domain.PlanPro || preview.Interval != domain.IntervalMonthly {
 		t.Fatalf("plan/interval = %s/%s, want pro/monthly", preview.Plan, preview.Interval)

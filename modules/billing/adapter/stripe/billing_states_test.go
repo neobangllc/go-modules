@@ -286,3 +286,34 @@ func TestVerifyAndParseWebhook_PendingTrialEndPaidIsTrialConverted(t *testing.T)
 		t.Fatalf("natural trial end envelopes = %+v, want SubscriptionUpdated", res.Envelopes)
 	}
 }
+
+func TestVoidOpenInvoices_VoidsTheSubscriptionsOpenInvoices(t *testing.T) {
+	var (
+		listQuery url.Values
+		voided    []string
+	)
+	p := stripeMock(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/invoices":
+			listQuery = r.URL.Query()
+			_ = json.NewEncoder(w).Encode(map[string]any{"object": "list", "has_more": false, "url": "/v1/invoices",
+				"data": []any{map[string]any{"id": "in_unpaid", "object": "invoice", "status": "open"}}})
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/invoices/in_unpaid/void":
+			voided = append(voided, "in_unpaid")
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": "in_unpaid", "object": "invoice", "status": "void"})
+		default:
+			t.Fatalf("unexpected stripe request: %s %s", r.Method, r.URL.Path)
+		}
+	})
+	n, err := p.VoidOpenInvoices(context.Background(), "sub_gone")
+	if err != nil || n != 1 || len(voided) != 1 {
+		t.Fatalf("VoidOpenInvoices = %d, %v; voided %v", n, err, voided)
+	}
+	if listQuery.Get("subscription") != "sub_gone" || listQuery.Get("status") != "open" {
+		t.Fatalf("list query = %v", listQuery)
+	}
+	if n, err := p.VoidOpenInvoices(context.Background(), " "); n != 0 || err != nil {
+		t.Fatalf("empty subscription id = %d, %v", n, err)
+	}
+}

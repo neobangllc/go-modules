@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"strconv"
 	"strings"
 	"time"
@@ -478,6 +479,24 @@ func (p *Provider) CancelSubscriptionNow(ctx context.Context, subID string) (*do
 	return snap, nil
 }
 
+// VoidOpenInvoices voids every open invoice of the subscription
+// (port.InvoiceVoider). Stripe stops retrying the open invoice of a canceled
+// subscription but leaves it payable.
+func (p *Provider) VoidOpenInvoices(ctx context.Context, subID string) (int, error) {
+	if !p.cfg.Enabled {
+		return 0, domain.ErrProviderDisabled
+	}
+	subID = strings.TrimSpace(subID)
+	if subID == "" {
+		return 0, nil
+	}
+	n, err := p.voidOpenInvoices(ctx, subID)
+	if err == nil && n > 0 {
+		slog.InfoContext(ctx, "stripe: voided open invoices of ended subscription", "subscription_id", subID, "voided_invoices", n)
+	}
+	return n, err
+}
+
 // voidOpenInvoices voids every open invoice of the subscription.
 func (p *Provider) voidOpenInvoices(ctx context.Context, subID string) (int, error) {
 	params := &stripesdk.InvoiceListParams{
@@ -938,25 +957,20 @@ func (p *Provider) PreviewSubscriptionChange(ctx context.Context, customerID, su
 		return preview, nil
 	}
 
-	params := &stripesdk.InvoiceUpcomingParams{
-		Customer:     stripesdk.String(customerID),
-		Subscription: stripesdk.String(subID),
-		SubscriptionItems: []*stripesdk.SubscriptionItemsParams{
-			{
-				ID:    stripesdk.String(item.ID),
-				Price: stripesdk.String(targetPriceID),
-			},
-		},
-		SubscriptionProrationBehavior: stripesdk.String("always_invoice"),
-	}
+	// Create Preview Invoice: the Upcoming Invoice API rejects
+	// billing_mode=flexible subscriptions (see PreviewEndTrial).
+	params := &stripesdk.Params{Context: ctx}
+	params.AddExtra("customer", customerID)
+	params.AddExtra("subscription", subID)
+	params.AddExtra("subscription_details[items][0][id]", item.ID)
+	params.AddExtra("subscription_details[items][0][price]", targetPriceID)
+	params.AddExtra("subscription_details[proration_behavior]", "always_invoice")
 	if in.Mode == domain.ChangeModeImmediateResetCycle {
-		params.SubscriptionBillingCycleAnchorNow = stripesdk.Bool(true)
+		params.AddExtra("subscription_details[billing_cycle_anchor]", "now")
 	} else {
-		params.SubscriptionBillingCycleAnchorUnchanged = stripesdk.Bool(true)
+		params.AddExtra("subscription_details[billing_cycle_anchor]", "unchanged")
 	}
-
-	params.Context = ctx
-	upcoming, err := invoice.Upcoming(params)
+	upcoming, err := createPreviewInvoice(params)
 	if err != nil {
 		return nil, fmt.Errorf("stripe: preview subscription change: %w", err)
 	}
@@ -1300,21 +1314,23 @@ func (p *Provider) PreviewEndTrial(ctx context.Context, customerID, subID string
 		}
 	}
 
-	params := &stripesdk.InvoiceUpcomingParams{
-		Subscription:            stripesdk.String(subID),
-		SubscriptionTrialEndNow: stripesdk.Bool(true),
-	}
+	// Create Preview Invoice (POST /v1/invoices/create_preview), not the
+	// Upcoming Invoice API: Stripe rejects the latter for subscriptions with
+	// billing_mode=flexible (verified in the sandbox, 2026-12-20; both modes
+	// work here). stripe-go v76 has no helper for it, so it goes through the
+	// SDK backend with the same key and API version.
+	params := &stripesdk.Params{Context: ctx}
+	params.AddExtra("subscription", subID)
+	params.AddExtra("subscription_details[trial_end]", "now")
 	if customerID != "" {
-		params.Customer = stripesdk.String(customerID)
+		params.AddExtra("customer", customerID)
 	}
 	if current.CancelAtPeriodEnd {
-		params.SubscriptionCancelAtPeriodEnd = stripesdk.Bool(false)
+		params.AddExtra("subscription_details[cancel_at_period_end]", "false")
 	} else if current.CancelAt > 0 {
-		params.AddExtra("subscription_cancel_at", "")
+		params.AddExtra("subscription_details[cancel_at]", "")
 	}
-	params.Context = ctx
-
-	upcoming, err := invoice.Upcoming(params)
+	upcoming, err := createPreviewInvoice(params)
 	if err != nil {
 		return nil, fmt.Errorf("stripe: preview end trial: %w", err)
 	}
@@ -1357,6 +1373,16 @@ func (p *Provider) PreviewEndTrial(ctx context.Context, customerID, subID string
 		PeriodEnd:       nextBillingAt,
 		Message:         "ending the trial now will charge the subscription immediately and start the paid billing period",
 	}, nil
+}
+
+// createPreviewInvoice calls Create Preview Invoice
+// (POST /v1/invoices/create_preview) through the SDK backend.
+func createPreviewInvoice(params *stripesdk.Params) (*stripesdk.Invoice, error) {
+	inv := &stripesdk.Invoice{}
+	if err := stripesdk.GetBackend(stripesdk.APIBackend).Call(http.MethodPost, "/v1/invoices/create_preview", stripesdk.Key, params, inv); err != nil {
+		return nil, err
+	}
+	return inv, nil
 }
 
 func classifyEndTrialPayment(sub *stripesdk.Subscription) domain.EndTrialPaymentStatus {
