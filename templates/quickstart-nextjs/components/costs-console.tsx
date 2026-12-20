@@ -9,6 +9,7 @@ import {
   formatRunsSummary,
   formatTokensCompact,
   formatTokensTooltip,
+  formatUnknownCalls,
   getCostsOverview,
   getModelPricing,
   listAccountCosts,
@@ -539,7 +540,13 @@ export function CostsConsole() {
   }
 
   const totals = overviewResource.data?.totals;
-  const runsSummary = totals ? formatRunsSummary(totals.runs, totals.estimated_calls) : null;
+  const runsSummary = totals ? formatRunsSummary(totals.runs, totals.unknown_calls) : null;
+  const providerSub = (provider: string) => {
+    const unknown = formatUnknownCalls(overviewResource.data?.by_provider.find((p) => p.provider.toLowerCase() === provider)?.unknown_calls);
+    return unknown
+      ? <span className={`${styles.metricSub} ${styles.metricWarn} ${styles.hint}`} title={t(unknown.tooltip)}>{t(unknown.label)}</span>
+      : <span className={styles.metricSub}>{t({ en: "Data source", zh: "数据源费用" })}</span>;
+  };
   const activePageResult = tabResource.data && tabResource.data.tab === tab && tabResource.data.tab !== "pricing"
     ? tabResource.data.data
     : null;
@@ -605,8 +612,8 @@ export function CostsConsole() {
           <div className={adminStyles.metrics} aria-label={t({ en: "Cost summary", zh: "成本汇总" })}>
             <div className={adminStyles.metric}>
               <span>{t({ en: "Total cost (USD)", zh: "总成本 (USD)" })}</span>
-              <strong>{totals ? formatCostUSD(totals.total_usd) : "—"}</strong>
-              <span className={styles.metricSub} title={runsSummary?.tooltip ? t(runsSummary.tooltip) : undefined}>
+              <strong>{totals ? <><small className={styles.readPrefix}>{t({ en: "Read", zh: "已读到" })}</small>{formatCostUSD(totals.total_usd)}</> : "—"}</strong>
+              <span className={`${styles.metricSub}${runsSummary?.tooltip ? ` ${styles.hint}` : ""}`} title={runsSummary?.tooltip ? t(runsSummary.tooltip) : undefined}>
                 {runsSummary ? t(runsSummary.label) : "\u00A0"}
               </span>
             </div>
@@ -622,23 +629,23 @@ export function CostsConsole() {
             <div className={adminStyles.metric}>
               <span>DataForSEO</span>
               <strong>{totals ? formatCostUSD(totals.dataforseo_usd) : "—"}</strong>
-              <span className={styles.metricSub}>{t({ en: "Data source", zh: "数据源费用" })}</span>
+              {providerSub("dataforseo")}
             </div>
             <div className={adminStyles.metric}>
               <span>AIsa</span>
               <strong>{totals ? formatCostUSD(totals.aisa_usd) : "—"}</strong>
-              <span className={styles.metricSub}>{t({ en: "Data source", zh: "数据源费用" })}</span>
+              {providerSub("aisa")}
             </div>
             <div className={adminStyles.metric}>
               <span>Apify</span>
               <strong>{totals ? formatCostUSD(totals.apify_usd) : "—"}</strong>
-              <span className={styles.metricSub}>{t({ en: "Data source", zh: "数据源费用" })}</span>
+              {providerSub("apify")}
             </div>
           </div>
           <p className={styles.scopeNote}>
             {t({
-              en: `Only includes runs recorded in this environment's database within the last ${days} days (excludes usage on shared data-source accounts from other environments). Total tokens = input (incl. cached) + output.`,
-              zh: `仅统计当前环境数据库在所选时间窗口（最近 ${days} 天）内已记录的运行成本，不含其他环境共享数据源账号的消费；总 Token = 输入（含缓存）+ 输出。`
+              en: `Only includes runs recorded in this environment's database within the last ${days} days (excludes usage on shared data-source accounts from other environments). Amounts are what the providers have charged as read so far. Total tokens = input (incl. cached) + output.`,
+              zh: `仅统计当前环境数据库在所选时间窗口（最近 ${days} 天）内已记录的运行成本，不含其他环境共享数据源账号的消费；金额是已读到的服务商实际扣费。总 Token = 输入（含缓存）+ 输出。`
             })}
           </p>
         </div>
