@@ -1,5 +1,5 @@
 import { billingIntentHref, type BillingIntent } from "./billing-intent";
-import { hasOngoingRecurringSubscription } from "./billing-state";
+import { isOngoingSubscription, type AccountSubscription } from "./billing-state";
 
 type BillingCatalog = {
   enabled: boolean;
@@ -30,9 +30,10 @@ export function billingSelectionPath(search: string, intent: BillingIntent, bill
 }
 
 /** A purchase link takes precedence over the default invitation to choose a plan. */
-export function initialBillingSection(intent: BillingIntent | null, subscription?: { plan: string; status: string } | null): "plans" | "credits" | null {
+export function initialBillingSection(intent: BillingIntent | null, subscription?: AccountSubscription | null): "plans" | "credits" | null {
   if (intent) return intent.product === "credits" ? "credits" : "plans";
-  if (!subscription || subscription.plan === "lifetime" || hasOngoingRecurringSubscription(subscription)) return null;
+  // Overdue: the page asks for the payment, not for a plan.
+  if (!subscription || subscription.entitled_plan === "lifetime" || subscription.state === "past_due" || isOngoingSubscription(subscription)) return null;
   return "plans";
 }
 

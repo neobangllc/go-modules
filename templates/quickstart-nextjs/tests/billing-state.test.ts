@@ -1,49 +1,80 @@
-import { stripeInvoiceURL } from "../lib/billing-state";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   CHECKOUT_REFRESH_DELAYS_MS,
+  asksForUnpaidInvoices,
+  canSubscription,
   checkoutReturnStatus,
   hasOngoingRecurringSubscription,
+  isCanceledSubscription,
+  isOngoingSubscription,
+  isTrialSubscription,
+  parseCreditsQuantity,
+  paymentAttention,
+  stripeInvoiceURL,
+  subscribedPlan,
+  subscriptionActions,
+  subscriptionDate,
   subscriptionUpgradeAction,
-  parseCreditsQuantity
 } from "../lib/billing-state";
+import { accountSubscription } from "./fixtures/subscription";
 
-test("free and ended memberships upgrade through pricing", () => {
-  assert.equal(subscriptionUpgradeAction("free", { plan: "free", status: "inactive" }), "pricing");
-  for (const status of ["canceled", "expired", "ended", "inactive"]) {
-    assert.equal(subscriptionUpgradeAction("free", { plan: "pro", status }), "pricing", status);
-  }
+test("the plan button follows the actions the backend offers", () => {
+  assert.equal(subscriptionUpgradeAction(accountSubscription("free")), "pricing");
+  assert.equal(subscriptionUpgradeAction(accountSubscription("free", { has_subscribed: true })), "pricing");
+  for (const state of ["trialing", "active"] as const) assert.equal(subscriptionUpgradeAction(accountSubscription(state)), "change", state);
+  // Overdue and canceled renewals change nothing until paid or resumed.
+  for (const state of ["past_due", "trial_canceled", "active_canceled"] as const) assert.equal(subscriptionUpgradeAction(accountSubscription(state)), null, state);
 });
 
-test("recurring tiers upgrade through the existing subscription change flow", () => {
-  for (const plan of ["starter", "pro", "premium"]) {
-    for (const status of ["active", "trialing", "canceling", "past_due"]) {
-      assert.equal(subscriptionUpgradeAction(plan, { plan, status }), "change", `${plan}: ${status}`);
-    }
-  }
+test("lifetime disables upgrades; an unknown state waits", () => {
+  assert.equal(subscriptionUpgradeAction(accountSubscription("free", { entitled_plan: " Lifetime " })), "lifetime");
+  assert.equal(subscriptionUpgradeAction(null), "loading");
+  assert.equal(subscriptionUpgradeAction(undefined), "loading");
 });
 
-test("lifetime membership disables upgrades even without a billing subscription", () => {
-  assert.equal(subscriptionUpgradeAction("lifetime", null), "lifetime");
-  assert.equal(subscriptionUpgradeAction(" Lifetime ", { plan: "free", status: "inactive" }), "lifetime");
-  assert.equal(subscriptionUpgradeAction("lifetime", { plan: "pro", status: "active" }), "lifetime");
-  assert.equal(subscriptionUpgradeAction(undefined, { plan: "lifetime", status: "active" }), "lifetime");
-  assert.equal(subscriptionUpgradeAction("free", { plan: "lifetime", status: "ended" }), "pricing");
+test("a pending payment leaves only finishing it or changing the card", () => {
+  const pending = accountSubscription("trialing", {
+    pending_payment: { reason: "end_trial", expires_at: null, amount: 4900, currency: "usd" },
+    actions: ["start_paid_now", "change_plan", "cancel", "complete_payment", "manage_payment_method"],
+  });
+  assert.deepEqual(subscriptionActions(pending), ["complete_payment", "manage_payment_method"]);
+  assert.equal(canSubscription(pending, "start_paid_now"), false);
+  assert.equal(subscriptionUpgradeAction(pending), null);
+  assert.equal(paymentAttention(pending), "pending");
+  // Still a trial: the failed charge did not end it.
+  assert.equal(isTrialSubscription(pending), true);
 });
 
-test("an unknown membership waits instead of presenting a purchase action", () => {
-  assert.equal(subscriptionUpgradeAction(undefined, null), "loading");
-  assert.equal(subscriptionUpgradeAction("", undefined), "loading");
+test("past_due asks for payment and is not an ongoing subscription", () => {
+  const overdue = accountSubscription("past_due");
+  assert.equal(paymentAttention(overdue), "overdue");
+  assert.equal(isOngoingSubscription(overdue), false);
+  assert.deepEqual(subscriptionActions(overdue), ["update_payment_and_pay", "cancel_now"]);
+  assert.equal(subscribedPlan(overdue), "starter");
+  assert.equal(subscriptionDate(overdue), "2027-01-03T08:19:00Z");
+  assert.equal(subscriptionDate(accountSubscription("past_due", { auto_cancel_at: null })), null);
 });
 
-test("ongoing recurring subscriptions block lifetime checkout", () => {
+test("state helpers", () => {
+  for (const state of ["trialing", "trial_canceled", "active", "active_canceled"] as const) assert.equal(isOngoingSubscription(accountSubscription(state)), true, state);
+  assert.equal(isOngoingSubscription(accountSubscription("free")), false);
+  assert.equal(isOngoingSubscription(null), false);
+  assert.equal(isCanceledSubscription(accountSubscription("trial_canceled")), true);
+  assert.equal(isCanceledSubscription(accountSubscription("active_canceled")), true);
+  assert.equal(isCanceledSubscription(accountSubscription("active")), false);
+  assert.equal(subscriptionDate(accountSubscription("trialing")), "2026-12-23T08:16:00Z");
+  assert.equal(subscriptionDate(accountSubscription("active_canceled")), "2027-01-20T08:19:00Z");
+  assert.equal(subscriptionDate(accountSubscription("free")), null);
+  assert.equal(paymentAttention(accountSubscription("active")), null);
+  assert.equal(paymentAttention(null), null);
+  assert.deepEqual(subscriptionActions(accountSubscription("free", { actions: undefined as never })), []);
+});
+
+test("Stripe's subscription still counts as running for the change and cancel steps", () => {
   for (const status of ["trialing", "active", "past_due", "canceling", "incomplete", "payment_failed", ""]) {
     assert.equal(hasOngoingRecurringSubscription({ plan: "pro", status }), true, status || "empty status");
   }
-});
-
-test("free, lifetime, and ended subscriptions can enter lifetime checkout", () => {
   assert.equal(hasOngoingRecurringSubscription(null), false);
   assert.equal(hasOngoingRecurringSubscription({ plan: "free", status: "inactive" }), false);
   assert.equal(hasOngoingRecurringSubscription({ plan: "lifetime", status: "active" }), false);
@@ -72,9 +103,16 @@ test("checkout refresh uses a bounded backoff window", () => {
   assert.ok(CHECKOUT_REFRESH_DELAYS_MS.length <= 5);
 });
 
- test("payment links accept only Stripe hosted invoices",()=>{
- assert.equal(stripeInvoiceURL("https://invoice.stripe.com/i/test"),"https://invoice.stripe.com/i/test");
- assert.equal(stripeInvoiceURL("javascript:alert(1)"),null);
- assert.equal(stripeInvoiceURL("https://invoice.stripe.com.evil.test/test"),null);
- assert.equal(stripeInvoiceURL("https://user:pass@invoice.stripe.com/test"),null);
- });
+test("payment links accept only Stripe hosted invoices", () => {
+  assert.equal(stripeInvoiceURL("https://invoice.stripe.com/i/test"), "https://invoice.stripe.com/i/test");
+  assert.equal(stripeInvoiceURL("javascript:alert(1)"), null);
+  assert.equal(stripeInvoiceURL("https://invoice.stripe.com.evil.test/test"), null);
+  assert.equal(stripeInvoiceURL("https://user:pass@invoice.stripe.com/test"), null);
+});
+
+test("an ended subscription (state free) no longer points at unpaid invoices (#94 A)", () => {
+  assert.equal(asksForUnpaidInvoices(accountSubscription("free", { has_subscribed: true })), false);
+  assert.equal(asksForUnpaidInvoices(accountSubscription("free")), false);
+  assert.equal(asksForUnpaidInvoices(null), false);
+  for (const state of ["past_due", "active", "trialing", "active_canceled"] as const) assert.equal(asksForUnpaidInvoices(accountSubscription(state)), true, state);
+});

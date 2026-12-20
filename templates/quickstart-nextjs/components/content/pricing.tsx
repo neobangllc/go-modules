@@ -11,9 +11,8 @@ import { pricingIntentMatches, pricingCheckoutFailure, pricingCheckoutResultHref
 import { SignInDialog } from "@/components/sign-in-dialog";
 import { SubscriptionChangeDialog } from "@/components/subscription-change-dialog";
 import { ConsoleError } from "@/components/console-kit";
-import { canSelectSubscriptionPlan, subscriptionPlanIntent } from "@/lib/subscription-change";
-import { billingText, lifetimePurchaseAction, pricingPlanPresentation } from "@/lib/billing-presentation";
-import { hasOngoingRecurringSubscription } from "@/lib/billing-state";
+import { accountPlanIntent, billingText, lifetimePurchaseAction, pricingPlanPresentation } from "@/lib/billing-presentation";
+import { isOngoingSubscription } from "@/lib/billing-state";
 import { usePricingCheckout } from "@/components/use-pricing-checkout";
 import { appEnv } from "@/lib/env";
 import { useI18n } from "@/lib/i18n";
@@ -46,9 +45,9 @@ export function ProductPricing() {
   }, [checkout.restored]);
   const yearly = interval === "yearly";
   const subscriptionDisabled = checkout.busy || checkout.accountLoading || Boolean(checkout.accountError);
-  const lifetimeAction = lifetimePurchaseAction(checkout.subscription);
+  const lifetimeAction = lifetimePurchaseAction(checkout.account);
   const hasLifetime = lifetimeAction === "owned";
-  const ongoingSubscription = hasOngoingRecurringSubscription(checkout.subscription);
+  const ongoingSubscription = isOngoingSubscription(checkout.account);
   const notes = [
     { title: { en: "Is the template free?", zh: "模板本身收费吗？" }, body: { en: "Yes. The starter template is free to use. The prices here demonstrate a product catalog for the SaaS you build with it, and can be adapted to your own product.", zh: "模板免费使用。本页价格用于演示你所构建 SaaS 的商品结构，可以根据自己的产品调整。" } },
     { title: { en: "What happens after I choose a plan?", zh: "选择套餐后会发生什么？" }, body: { en: "New subscriptions continue to Stripe Checkout after sign-in. Existing subscribers review the amount and effective date before confirming a plan or billing interval change.", zh: "新订阅在登录后进入 Stripe 结账。已有订阅则先核对变更金额与生效时间，再确认升级、降级或切换计费周期。" } },
@@ -72,13 +71,16 @@ export function ProductPricing() {
         </div>
         <div className={styles.planGrid}>
           {plans.map((plan) => {
-            const action = subscriptionPlanIntent({ plan: plan.slug, interval }, checkout.subscription);
-            const card = pricingPlanPresentation({ plan: plan.slug, interval }, plan.name, checkout.subscription);
+            // What the card offers follows the account's subscription state; Stripe's
+            // own details (the scheduled change) only add the upcoming plan.
+            const action = accountPlanIntent({ plan: plan.slug, interval }, checkout.account, checkout.subscription?.scheduled_change);
+            const card = pricingPlanPresentation({ plan: plan.slug, interval }, plan.name, checkout.account, checkout.subscription?.scheduled_change);
             const current = card.current;
             const emphasized = plan.slug === "pro" && !ongoingSubscription && !hasLifetime;
-            const selectable = !card.scheduled && canSelectSubscriptionPlan({ plan: plan.slug, interval }, checkout.subscription, {
-              busy: checkout.busy, loading: checkout.accountLoading, failed: Boolean(checkout.accountError)
-            });
+            // "manage" stays clickable: the purchase step explains what to settle
+            // first (a payment due, renewal canceled) and links to billing.
+            const selectable = !card.scheduled && !checkout.busy && !checkout.accountLoading && !checkout.accountError
+              && action !== "current" && action !== "lifetime";
             return <article key={plan.slug} className={`${styles.planCard}${emphasized ? ` ${styles.emphasized}` : ""}${current ? ` ${styles.currentPlan}` : ""}${card.scheduled ? ` ${styles.scheduledPlan}` : ""}`} aria-labelledby={`plan-${plan.slug}`}>
               <div className={styles.planHeading}><h3 id={`plan-${plan.slug}`}>{plan.name}</h3>{card.badge || !ongoingSubscription ? <span className={styles.planLabel}>{t(card.badge || plan.label)}</span> : null}</div>
               <p className={styles.planDescription}>{t(plan.description)}</p>

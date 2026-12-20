@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { createCheckoutSession, getCapabilities, getSubscription } from "@/lib/api";
+import { createCheckoutSession, getCapabilities, getMembership, getSubscription } from "@/lib/api";
 import { readReferralCode, readSession, SESSION_EVENT, type AuthSession } from "@/lib/auth";
 import { createPricingSubscriptionCache } from "@/lib/pricing-subscription-cache";
 import { checkoutReturnStatus, type CheckoutReturnStatus } from "@/lib/billing-state";
@@ -10,7 +10,6 @@ import { appUrl } from "@/lib/env";
 import { useI18n } from "@/lib/i18n";
 import { localizeHref } from "@/lib/locale";
 import { subscriptionRestrictionText } from "@/lib/billing-presentation";
-import { subscriptionChangeBlocker } from "@/lib/subscription-change";
 import { preparePricingCheckout, pricingCheckoutFailure, pricingCheckoutURLs, pricingPurchaseHref, readPricingPurchase, type PricingCheckoutResult } from "@/lib/pricing-checkout";
 import { useConsoleResource } from "./console-kit";
 import { usePageReturn } from "./use-page-return";
@@ -47,7 +46,13 @@ export function usePricingCheckout() {
   const sessionToken = useSyncExternalStore(subscribePricingSession, pricingSessionToken, serverSessionToken);
   const token = sessionToken || "";
   const account = useConsoleResource(token, cachedSubscription, initialSubscription);
-  const refreshAccount = account.revalidate;
+  // The account's subscription state decides what each plan card offers (GET /account/membership).
+  const membership = useConsoleResource(token, getMembership);
+  const refreshSubscription = account.revalidate;
+  const refreshMembership = membership.revalidate;
+  const refreshAccount = useCallback(async () => {
+    await Promise.all([refreshSubscription(), refreshMembership()]);
+  }, [refreshSubscription, refreshMembership]);
   const revalidate = useCallback(async () => {
     subscriptionCache.invalidate();
     await refreshAccount();
@@ -68,6 +73,7 @@ export function usePricingCheckout() {
         success: appUrl(returnURLs.success), cancel: appUrl(returnURLs.cancel)
       }, readReferralCode(), {
         capabilities: getCapabilities,
+        account: () => getMembership(session.token).then(view => view.subscription ?? null),
         subscription: () => getSubscription(session.token),
         create: payload => createCheckoutSession(session.token, payload),
         current
@@ -76,9 +82,9 @@ export function usePricingCheckout() {
       if (result.kind === "checkout") window.location.assign(result.url);
       else if (result.kind === "change") setChangeRequest(result);
       else if (result.kind === "current") void revalidate();
-      else if (result.kind === "manage") setFailure({ messages: result.subscription.plan === "lifetime"
+      else if (result.kind === "manage") setFailure({ messages: result.subscription?.entitled_plan === "lifetime"
         ? { en: "Lifetime access is already active on your account.", zh: "你的账户已享有终身权益。" }
-        : subscriptionRestrictionText(subscriptionChangeBlocker(result.subscription)) || { en: "Review your subscription in billing before continuing.", zh: "请先在订阅与账单中查看当前订阅。" }, requestId: "", manage: true });
+        : subscriptionRestrictionText(result.restriction) || { en: "Review your subscription in billing before continuing.", zh: "请先在订阅与账单中查看当前订阅。" }, requestId: "", manage: true });
       else if (result.kind === "unavailable") setFailure({ messages: { en: "This offer is not currently available for purchase.", zh: "此商品暂未开放购买，请稍后再试。" }, requestId: "", manage: false });
     } catch (error) { if (current()) setFailure(pricingCheckoutFailure(error)); }
     finally { inFlight.current = false; if (mounted.current) setBusy(false); }
@@ -117,7 +123,9 @@ export function usePricingCheckout() {
     if (pending) void run(pending.intent, pending.quantity, session);
   }
   return { purchase, close, signedIn, busy, lastIntent, failure, restored, pending, returnStatus,
-    subscription: account.data, accountError: account.error, accountLoading: sessionToken === null || Boolean(token && !account.data && !account.error),
+    subscription: account.data, account: membership.data?.subscription ?? null,
+    accountError: account.error || membership.error,
+    accountLoading: sessionToken === null || Boolean(token && ((!account.data && !account.error) || (!membership.data && !membership.error))),
     revalidate, token, changeRequest, setChangeRequest,
     returnTo: pending ? pricingPurchaseHref(pending.intent, locale, pending.quantity) : route };
 }

@@ -29,7 +29,8 @@ import {
   CHECKOUT_REFRESH_DELAYS_MS,
   checkoutReturnStatus,
   hasOngoingRecurringSubscription,
-  stripeInvoiceURL
+  stripeInvoiceURL,
+  type SubscriptionState
 } from "@/lib/billing-state";
 import { appEnv } from "@/lib/env";
 import { readBillingIntent, type BillingIntent } from "@/lib/billing-intent";
@@ -141,7 +142,9 @@ export default function BillingPage() {
   const refreshCredits = credits.refresh;
   const revalidateMembership = membership.revalidate;
   const revalidateCredits = credits.revalidate;
-  const upgradeAction = billingPrimaryAction(membership.data?.plan, subscription);
+  // The account's subscription state (GET /account/membership `subscription`) decides what the page offers.
+  const accountSubscription = membership.data?.subscription ?? null;
+  const upgradeAction = billingPrimaryAction(accountSubscription);
   const hasLifetime = upgradeAction === "lifetime";
   const upgradeLoading = membership.loading || upgradeAction === "loading" || (!subscription && subscriptionState.status !== "error");
 
@@ -162,8 +165,9 @@ export default function BillingPage() {
     return value || "—";
   }
 
-  function statusName(value?: string): string {
-    return t(subscriptionStatusText(value || ""));
+  function statusName(state?: SubscriptionState): string {
+    const tag = state ? subscriptionStatusText(state) : null;
+    return tag ? t(tag) : "";
   }
 
   const loadSubscriptionState = useCallback(async (token: string, background = false) => {
@@ -460,6 +464,8 @@ export default function BillingPage() {
     if (hasLifetime) return <button className="button" disabled>{t(billingText.lifetime)}</button>;
     if (upgradeLoading) return <button className="button primary" disabled>{t(billingText.loading)}</button>;
     if (subscriptionState.status === "error" || billingDisabled) return <button className="button" disabled>{t({ en: "Plan unavailable", zh: "暂时无法读取套餐" })}</button>;
+    // No plan button while a payment is due: the page asks for the payment first.
+    if (upgradeAction === null) return null;
     const label = t(billingPrimaryText(upgradeAction));
     if (baseActionDisabled) return <button className="button primary" disabled>{label}</button>;
     return <Link className="button primary" href={localizeHref("/pricing#plans", locale)}>{label}</Link>;
@@ -516,7 +522,7 @@ export default function BillingPage() {
           <div className={styles.summary}>
             <div className={styles.planIdentity}>
               <span className={styles.label}>{t({ en: "Current plan", zh: "当前套餐" })}</span>
-              <div className={styles.planHeading}><strong>{membership.data || subscription ? planName(membership.data?.plan || subscription?.plan) : "—"}</strong>{subscription && ongoingRecurringSubscription ? <span className={styles.status}>{statusName(cancellationPending ? "canceling" : subscription.status)}</span> : null}</div>
+              <div className={styles.planHeading}><strong>{membership.data || subscription ? planName(membership.data?.plan || subscription?.plan) : "—"}</strong>{statusName(accountSubscription?.state) ? <span className={styles.status}>{statusName(accountSubscription?.state)}</span> : null}</div>
               {subscription && ongoingRecurringSubscription ? <p>{intervalName(subscription.billing_cycle)} · {cancellationPending ? t({ en: "Access until", zh: "权益保留至" }) : subscription.pending_payment || ["past_due", "incomplete", "unpaid", "payment_failed", "trialing"].includes(subscription.status) ? t({ en: "Current period ends", zh: "本期结束" }) : t({ en: "Next renewal", zh: "下次续费" })} {formatDate(subscription.effective_cancel_at || subscription.current_period_end, dateLocale)}</p> : null}
               {hasLifetime ? <p>{t({ en: "Lifetime access", zh: "永久有效" })}</p> : null}
             </div>

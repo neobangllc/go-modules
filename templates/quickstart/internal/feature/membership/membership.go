@@ -24,33 +24,24 @@ type View struct {
 }
 
 // Evaluate defaults to no payment-failure grace period. A subscription set to
-// cancel (trialing or active with cancel_at_period_end / cancel_effective_at;
-// "canceling" in rows not yet migrated) retains paid access until the earlier
-// of the paid period end and explicit cancellation. Missing dates, unknown
-// states and expired periods fail closed.
+// cancel retains paid access until the earlier of the paid period end and
+// explicit cancellation. Missing dates, unknown states and expired periods
+// fail closed. The rule is StandingOf, which also gives the subscription
+// state of GET /account/membership, so the two cannot disagree.
 func Evaluate(row domain.BillingSubscription, now time.Time) View {
 	v := View{Plan: "free", Reason: "membership_required"}
-	if row.Status != "active" && row.Status != "trialing" && row.Status != "canceling" {
+	st := StandingOf(&row, now)
+	if st.Expired {
+		v.Reason, v.ValidUntil = "membership_expired", st.Until
 		return v
 	}
-	if row.Plan == "lifetime" && row.Status == "active" {
+	if !st.Entitled {
+		return v
+	}
+	if st.Plan == string(domain.PlanLifetime) {
 		return View{Plan: "lifetime", Active: true, Reason: "active"}
 	}
-	if row.Plan != "starter" && row.Plan != "pro" && row.Plan != "premium" {
-		return v
-	}
-	end := row.PeriodEnd
-	if row.CancelEffectiveAt != nil && (end == nil || row.CancelEffectiveAt.Before(*end)) {
-		end = row.CancelEffectiveAt
-	}
-	v.ValidUntil = end
-	if end == nil || !now.Before(*end) {
-		v.Reason = "membership_expired"
-		return v
-	}
-	v.Plan = row.Plan
-	v.Active = true
-	v.Reason = "active"
+	v.Plan, v.Active, v.Reason, v.ValidUntil = st.Plan, true, "active", st.Until
 	return v
 }
 
@@ -98,13 +89,36 @@ func Require(db *gorm.DB, minimum string) gin.HandlerFunc {
 	}
 }
 
+// membershipResponse is GET /account/membership: the membership plus the
+// subscription object every billing page reads.
+type membershipResponse struct {
+	View
+	Subscription Subscription `json:"subscription"`
+}
+
 func Register(deps hostapi.Deps, g hostapi.Groups) {
 	if g.User == nil {
 		return
 	}
+	// The billing provider is read only for a past-due subscription or a
+	// pending payment (the payment page and amount), at most once per
+	// subscription every 30 seconds.
+	var live LiveReader
+	if deps.Modules != nil && deps.Modules.Billing != nil && deps.Modules.Billing.Provider != nil {
+		live = NewCachedLive(deps.Modules.Billing.Provider, 30*time.Second)
+	}
 	g.User.GET("/account/membership", func(c *gin.Context) {
-		if v, ok := read(c, deps.DB); ok {
-			httpresp.OK(c, v)
+		v, ok := read(c, deps.DB)
+		if !ok {
+			return
 		}
+		id := authhttp.Authenticated(c)
+		sub, err := SubscriptionOf(c.Request.Context(), deps.DB, live, id.UserID, time.Now().UTC())
+		if err != nil {
+			slog.ErrorContext(c.Request.Context(), "subscription lookup failed", "error", err)
+			httpresp.InternalError(c, "membership unavailable")
+			return
+		}
+		httpresp.OK(c, membershipResponse{View: v, Subscription: sub})
 	})
 }
