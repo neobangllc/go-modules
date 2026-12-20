@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   CHECKOUT_REFRESH_DELAYS_MS,
+  asksForUnpaidInvoices,
   canSubscription,
   checkoutReturnStatus,
   hasOngoingRecurringSubscription,
@@ -107,4 +108,11 @@ test("payment links accept only Stripe hosted invoices", () => {
   assert.equal(stripeInvoiceURL("javascript:alert(1)"), null);
   assert.equal(stripeInvoiceURL("https://invoice.stripe.com.evil.test/test"), null);
   assert.equal(stripeInvoiceURL("https://user:pass@invoice.stripe.com/test"), null);
+});
+
+test("an ended subscription (state free) no longer points at unpaid invoices (#94 A)", () => {
+  assert.equal(asksForUnpaidInvoices(accountSubscription("free", { has_subscribed: true })), false);
+  assert.equal(asksForUnpaidInvoices(accountSubscription("free")), false);
+  assert.equal(asksForUnpaidInvoices(null), false);
+  for (const state of ["past_due", "active", "trialing", "active_canceled"] as const) assert.equal(asksForUnpaidInvoices(accountSubscription(state)), true, state);
 });

@@ -97,6 +97,15 @@ export function paymentAttention(subscription: AccountSubscription | null | unde
   return null;
 }
 
+/**
+ * Whether the page may point at unpaid invoices (the payment history's "some invoices are unpaid" note
+ * and its pay link). Not once the subscription has ended (state free): its unpaid invoices are voided
+ * and paying one would bring nothing back. Unknown state (still loading): not yet.
+ */
+export function asksForUnpaidInvoices(subscription: AccountSubscription | null | undefined): boolean {
+  return Boolean(subscription && subscription.state !== "free");
+}
+
 /** The plan to name in "payment did not go through" lines: the subscribed plan. */
 export function subscribedPlan(subscription: AccountSubscription | null | undefined): string {
   const plan = (subscription?.plan || "").trim().toLowerCase();
