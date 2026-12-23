@@ -7,6 +7,24 @@ top-level [VERSIONING.md](../../VERSIONING.md).
 
 ## [Unreleased]
 
+### Fixed
+
+- **Voiding unpaid invoices is idempotent.** An immediate cancellation of an
+  overdue subscription and the `customer.subscription.deleted` webhook it
+  triggers both void the same invoices; whichever came second got Stripe's
+  "This invoice isn't open" and failed (the cancel request returned 500, the
+  webhook waited for a retry). When Stripe rejects a void, the invoice is read
+  again and an invoice that is already void (or paid) counts as done.
+- `CancelSubscriptionNow` no longer fails once Stripe has canceled the
+  subscription: a void failure is logged at ERROR and left to the
+  `customer.subscription.deleted` webhook, which is retried until it succeeds.
+  The cancellation is stored and `SubscriptionCanceled` is published as usual.
+- Uncollectible invoices of the subscription are voided too (both on immediate
+  cancellation and in the webhook), so they can no longer be paid through
+  their payment link. Draft invoices are left alone: Stripe turns their
+  `auto_advance` off when the subscription is canceled, so they are never
+  finalized or charged (verified in the Stripe sandbox).
+
 ### Changed
 
 - A `customer.subscription.deleted` webhook (for example Stripe cancelling a

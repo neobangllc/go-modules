@@ -123,7 +123,8 @@ type ImmediateCanceler interface {
 }
 
 // InvoiceVoider is an optional provider capability: void a subscription's
-// invoices that are still open. The webhook service uses it when the provider
+// invoices that are still unpaid (open or uncollectible). Invoices that are
+// already void count as done, so the call is safe to repeat. The webhook service uses it when the provider
 // reports a subscription ended (for example Stripe cancelling it after the
 // last failed retry), so an unpaid invoice of an ended subscription can no
 // longer be paid.
