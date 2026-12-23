@@ -189,3 +189,20 @@ func TestVoidFailure_StillOpen(t *testing.T) {
 		t.Fatalf("canceled = %v, snapshot = %+v", f.canceled, snap)
 	}
 }
+
+// One invoice that cannot be voided does not keep the others payable.
+func TestVoidOpenInvoices_FailureDoesNotSkipOtherInvoices(t *testing.T) {
+	f := newFakeInvoiceStripe(t)
+	f.add("in_stuck", "open")
+	f.add("in_next", "open")
+	f.voidRejects["in_stuck"] = true
+	p := stripeMock(t, f.handler)
+
+	n, err := p.VoidOpenInvoices(context.Background(), "sub_pd")
+	if err == nil || !strings.Contains(err.Error(), "in_stuck") {
+		t.Fatalf("VoidOpenInvoices err = %v, want error naming in_stuck", err)
+	}
+	if n != 1 || f.status["in_next"] != "void" {
+		t.Fatalf("voided = %d, status = %v; want in_next voided", n, f.status)
+	}
+}

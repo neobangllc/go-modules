@@ -533,17 +533,21 @@ func (p *Provider) voidOpenInvoices(ctx context.Context, subID string) (int, err
 			return 0, fmt.Errorf("stripe: list %s invoices: %w", status, err)
 		}
 	}
+	// One invoice that cannot be voided must not keep the others payable,
+	// so every invoice is tried and the failures are returned together.
 	voided := 0
+	var errs []error
 	for _, id := range ids {
 		done, err := p.voidInvoice(ctx, id)
 		if err != nil {
-			return voided, err
+			errs = append(errs, err)
+			continue
 		}
 		if done {
 			voided++
 		}
 	}
-	return voided, nil
+	return voided, errors.Join(errs...)
 }
 
 // voidInvoice voids one invoice. It reports false without an error when the
