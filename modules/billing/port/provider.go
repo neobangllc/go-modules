@@ -103,6 +103,14 @@ type WebhookParseResult struct {
 	CheckoutReservationID      string
 	CheckoutSubscriptionID     string
 	ReleaseCheckoutReservation bool
+	// SavePaymentMethodSubscriptionID names a subscription that should save
+	// the card paying its invoices as its default card (see
+	// PaymentMethodSyncer). Set for new subscriptions and failed invoices.
+	SavePaymentMethodSubscriptionID string
+	// DefaultPaymentMethodChangedCustomerID names a customer whose default
+	// card changed (for example in the provider's customer portal); its
+	// subscriptions should follow it (see PaymentMethodSyncer).
+	DefaultPaymentMethodChangedCustomerID string
 }
 
 // UserHint carries identifiers extracted from a webhook payload that may
@@ -177,4 +185,20 @@ type CreditsCheckout struct {
 type TrialEnder interface {
 	EndTrialNow(ctx context.Context, providerSubscriptionID string) (*domain.EndTrialResult, error)
 	PreviewEndTrial(ctx context.Context, providerCustomerID, providerSubscriptionID string) (*domain.EndTrialPreview, error)
+}
+
+// PaymentMethodSyncer is an optional provider capability that keeps the card a
+// subscription is charged with equal to the card the customer last paid with
+// or chose. The webhook service calls it when a parse result sets
+// SavePaymentMethodSubscriptionID or DefaultPaymentMethodChangedCustomerID.
+// Both methods must be idempotent.
+type PaymentMethodSyncer interface {
+	// EnsureSubscriptionSavesPaymentMethod makes a successful payment of any
+	// of the subscription's invoices set the paying card as the
+	// subscription's default card.
+	EnsureSubscriptionSavesPaymentMethod(ctx context.Context, providerSubscriptionID string) error
+	// SyncCustomerDefaultPaymentMethod sets the customer's current default
+	// card on each of its subscriptions that has not ended and returns how
+	// many it changed.
+	SyncCustomerDefaultPaymentMethod(ctx context.Context, providerCustomerID string) (int, error)
 }

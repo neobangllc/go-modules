@@ -585,7 +585,7 @@ func TestCancelSubscription_AtPeriodEnd(t *testing.T) {
 		path = r.URL.Path
 		captured = readForm(t, r)
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"id":"sub_1","object":"subscription"}`))
+		_, _ = w.Write([]byte(`{"payment_settings":{"save_default_payment_method":"on_subscription"},"id":"sub_1","object":"subscription"}`))
 	})
 
 	if err := p.CancelSubscription(context.Background(), "sub_1", domain.CancelAtPeriodEnd); err != nil {
@@ -622,6 +622,7 @@ func TestGetSubscription(t *testing.T) {
 		_, _ = w.Write([]byte(`{
 			"id": "sub_1",
 			"object": "subscription",
+			"payment_settings": {"save_default_payment_method": "on_subscription"},
 			"customer": "cus_1",
 			"status": "active",
 			"cancel_at_period_end": false,
@@ -854,7 +855,7 @@ func TestReactivateSubscription(t *testing.T) {
 			p := stripeMock(t, func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				if r.Method == "GET" {
-					_, _ = fmt.Fprintf(w, `{"id":"sub_1","cancel_at_period_end":%t,"cancel_at":1700100000}`, periodEnd)
+					_, _ = fmt.Fprintf(w, `{"payment_settings":{"save_default_payment_method":"on_subscription"},"id":"sub_1","cancel_at_period_end":%t,"cancel_at":1700100000}`, periodEnd)
 					return
 				}
 				captured = readForm(t, r)
@@ -863,7 +864,7 @@ func TestReactivateSubscription(t *testing.T) {
 					_, _ = w.Write([]byte(`{"error":{"message":"cancel_at and cancel_at_period_end are mutually exclusive","type":"invalid_request_error"}}`))
 					return
 				}
-				_, _ = w.Write([]byte(`{"id":"sub_1","object":"subscription"}`))
+				_, _ = w.Write([]byte(`{"payment_settings":{"save_default_payment_method":"on_subscription"},"id":"sub_1","object":"subscription"}`))
 			})
 			if err := p.ReactivateSubscription(t.Context(), "sub_1"); err != nil {
 				t.Fatal(err)
@@ -893,6 +894,7 @@ func TestChangeSubscription(t *testing.T) {
 			_, _ = w.Write([]byte(`{
 				"id":"sub_1",
 				"object":"subscription",
+				"payment_settings":{"save_default_payment_method":"on_subscription"},
 				"customer":"cus_1",
 				"items":{"object":"list","data":[{"id":"si_1","price":{"id":"price_starter_m","product":"prod_starter","recurring":{"interval":"month"}}}]}
 			}`))
@@ -905,6 +907,7 @@ func TestChangeSubscription(t *testing.T) {
 			_, _ = w.Write([]byte(`{
 				"id":"sub_1",
 				"object":"subscription",
+				"payment_settings":{"save_default_payment_method":"on_subscription"},
 				"customer":"cus_1",
 				"status":"active",
 				"cancel_at_period_end":false,
@@ -983,7 +986,7 @@ func TestSubscriptionMutationPathsRejectNilItems(t *testing.T) {
 					t.Fatalf("unexpected request: %s %s", r.Method, r.URL.Path)
 				}
 				w.Header().Set("Content-Type", "application/json")
-				_, _ = w.Write([]byte(`{"id":"sub_1","object":"subscription"}`))
+				_, _ = w.Write([]byte(`{"payment_settings":{"save_default_payment_method":"on_subscription"},"id":"sub_1","object":"subscription"}`))
 			})
 
 			err := tt.call(p)
@@ -1053,7 +1056,7 @@ func TestScheduleSubscriptionChangeRejectsEmptyCreatedSchedule(t *testing.T) {
 				t.Fatalf("unexpected first request: %s %s", r.Method, r.URL.Path)
 			}
 			_, _ = w.Write([]byte(`{
-				"id":"sub_1","object":"subscription",
+				"id":"sub_1","object":"subscription","payment_settings":{"save_default_payment_method":"on_subscription"},
 				"items":{"object":"list","data":[{
 					"id":"si_1","quantity":1,"price":{"id":"price_starter_m"}
 				}]}

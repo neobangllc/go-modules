@@ -410,7 +410,7 @@ Price 的计费类型；不要把 Lifetime 的 Checkout 改成订阅模式来绕
 `APP_BILLING_STRIPE_PRICES_CREDITS` 对应 `[]string`，环境变量包含多个值时按当前
 配置库支持的逗号分隔格式填写；不使用积分包就留空。
 
-Stripe Workbench/Dashboard 的 Webhook 订阅下面九个事件：
+Stripe Workbench/Dashboard 的 Webhook 订阅下面十个事件：
 
 ```text
 checkout.session.completed
@@ -422,7 +422,10 @@ customer.subscription.updated
 customer.subscription.deleted
 invoice.paid
 invoice.payment_failed
+customer.updated
 ```
+
+`customer.updated` 用来在用户于客户门户换卡后，把新卡同步成订阅的扣款卡；漏订阅时续费仍会扣旧卡。
 
 不要再同时订阅 `invoice.payment_succeeded`；适配器只处理 `invoice.paid`，避免同一张
 续费账单触发两次业务监听器。Webhook 使用与 API key
@@ -635,7 +638,7 @@ Stripe 先用 test key 和 test prices。在本地另开终端：
 
 ```bash
 stripe listen \
-  --events checkout.session.completed,checkout.session.async_payment_succeeded,checkout.session.async_payment_failed,checkout.session.expired,customer.subscription.created,customer.subscription.updated,customer.subscription.deleted,invoice.paid,invoice.payment_failed \
+  --events checkout.session.completed,checkout.session.async_payment_succeeded,checkout.session.async_payment_failed,checkout.session.expired,customer.subscription.created,customer.subscription.updated,customer.subscription.deleted,invoice.paid,invoice.payment_failed,customer.updated \
   --forward-to http://localhost:8080/api/v1/stripe/webhook
 ```
 

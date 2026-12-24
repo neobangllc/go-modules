@@ -551,6 +551,12 @@ func (p *Provider) ChangeSubscription(ctx context.Context, subID string, in doma
 	if err := p.releaseCompletedSchedule(ctx, current); err != nil {
 		return nil, err
 	}
+	// If this change's invoice fails and the customer pays it with another
+	// card, that card must become the subscription's card. Separate request:
+	// Stripe rejects payment_settings with pending_if_incomplete.
+	if err := p.ensureSaveDefaultPaymentMethod(ctx, current); err != nil {
+		return nil, err
+	}
 	item, err := primarySubscriptionItem(current)
 	if err != nil {
 		return nil, err
@@ -744,6 +750,10 @@ func (p *Provider) GetSubscription(ctx context.Context, subID string) (*domain.S
 	params := &stripesdk.SubscriptionParams{Params: stripesdk.Params{Context: ctx}}
 	params.AddExpand("schedule")
 	params.AddExpand("latest_invoice")
+	// The card on the subscription is the one Stripe charges first; expand it
+	// so the snapshot can report it (domain.SubscriptionSnapshot.PaymentMethod).
+	params.AddExpand("default_payment_method")
+	params.AddExpand("default_source")
 	sub, err := subscription.Get(subID, params)
 	if err != nil {
 		return nil, fmt.Errorf("stripe: get subscription: %w", err)
@@ -751,6 +761,10 @@ func (p *Provider) GetSubscription(ctx context.Context, subID string) (*domain.S
 	return p.snapshotFromSubscription(sub), nil
 }
 
+// GetDefaultPaymentMethod returns the customer's default card: the
+// invoice_settings.default_payment_method, then the legacy default_source.
+// A card set on a subscription overrides both; see
+// domain.SubscriptionSnapshot.PaymentMethod from GetSubscription.
 func (p *Provider) GetDefaultPaymentMethod(ctx context.Context, customerID string) (*domain.PaymentMethodCard, error) {
 	if !p.cfg.Enabled {
 		return nil, domain.ErrProviderDisabled
@@ -760,21 +774,21 @@ func (p *Provider) GetDefaultPaymentMethod(ctx context.Context, customerID strin
 	}
 	params := &stripesdk.CustomerParams{}
 	params.AddExpand("invoice_settings.default_payment_method")
+	params.AddExpand("default_source")
 	params.Context = ctx
 	cust, err := customer.Get(customerID, params)
 	if err != nil {
 		return nil, fmt.Errorf("stripe: get customer: %w", err)
 	}
-	if cust == nil || cust.InvoiceSettings == nil || cust.InvoiceSettings.DefaultPaymentMethod == nil || cust.InvoiceSettings.DefaultPaymentMethod.Card == nil {
+	if cust == nil {
 		return nil, nil
 	}
-	card := cust.InvoiceSettings.DefaultPaymentMethod.Card
-	return &domain.PaymentMethodCard{
-		Brand:    string(card.Brand),
-		Last4:    card.Last4,
-		ExpMonth: card.ExpMonth,
-		ExpYear:  card.ExpYear,
-	}, nil
+	if cust.InvoiceSettings != nil {
+		if card := paymentMethodCard(cust.InvoiceSettings.DefaultPaymentMethod); card != nil {
+			return card, nil
+		}
+	}
+	return sourceCard(cust.DefaultSource), nil
 }
 
 const (
@@ -1127,6 +1141,7 @@ func (p *Provider) snapshotFromSubscription(sub *stripesdk.Subscription) *domain
 			NextPaymentAttempt: unixToTimePtr(inv.NextPaymentAttempt),
 		}
 	}
+	snap.PaymentMethod = subscriptionCard(sub)
 	if sub.Schedule != nil && !isTerminalScheduleStatus(sub.Schedule.Status) && sub.Schedule.CurrentPhase != nil {
 		for _, phase := range sub.Schedule.Phases {
 			if phase.StartDate >= sub.Schedule.CurrentPhase.EndDate && len(phase.Items) > 0 && phase.Items[0].Price != nil {
@@ -1179,6 +1194,12 @@ func (p *Provider) EndTrialNow(ctx context.Context, subID string) (*domain.EndTr
 		return nil, domain.ErrSubscriptionNotTrialing
 	}
 	if err := p.releaseCompletedSchedule(ctx, current); err != nil {
+		return nil, err
+	}
+	// If the first payment fails and the customer pays the invoice with
+	// another card, that card must become the subscription's card. Separate
+	// request: Stripe rejects payment_settings with pending_if_incomplete.
+	if err := p.ensureSaveDefaultPaymentMethod(ctx, current); err != nil {
 		return nil, err
 	}
 

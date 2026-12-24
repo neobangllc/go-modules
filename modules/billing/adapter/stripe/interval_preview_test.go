@@ -16,7 +16,7 @@ func TestMonthlyToYearlyPreviewUsesNewPeriodEndAndUnusedCredit(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/v1/subscriptions/sub_1":
-			fmt.Fprint(w, `{"id":"sub_1","currency":"usd","current_period_end":1794873600,"items":{"data":[{"id":"si_1","price":{"id":"price_pro_m","recurring":{"interval":"month"}}}]}}`)
+			fmt.Fprint(w, `{"payment_settings":{"save_default_payment_method":"on_subscription"},"id":"sub_1","currency":"usd","current_period_end":1794873600,"items":{"data":[{"id":"si_1","price":{"id":"price_pro_m","recurring":{"interval":"month"}}}]}}`)
 		case "/v1/invoices/create_preview":
 			if q := readForm(t, r); r.Method != http.MethodPost || q.Get("subscription_details[billing_cycle_anchor]") != "now" || q.Get("subscription_details[proration_behavior]") != "always_invoice" {
 				t.Errorf("incorrect annual preview: %s %v", r.Method, q)
@@ -55,7 +55,7 @@ func TestMonthlyToYearlyUpdatesExistingSubscriptionAndWaitsForPayment(t *testing
 					return
 				}
 				if r.Method == http.MethodGet {
-					fmt.Fprint(w, `{"id":"sub_1","customer":"cus_1","status":"active","items":{"data":[{"id":"si_1","price":{"id":"price_pro_m","recurring":{"interval":"month"}}}]}}`)
+					fmt.Fprint(w, `{"payment_settings":{"save_default_payment_method":"on_subscription"},"id":"sub_1","customer":"cus_1","status":"active","items":{"data":[{"id":"si_1","price":{"id":"price_pro_m","recurring":{"interval":"month"}}}]}}`)
 					return
 				}
 				writes++
@@ -64,9 +64,9 @@ func TestMonthlyToYearlyUpdatesExistingSubscriptionAndWaitsForPayment(t *testing
 					t.Errorf("unsafe annual switch: %v", form)
 				}
 				if pending {
-					fmt.Fprint(w, `{"id":"sub_1","customer":"cus_1","status":"active","pending_update":{"expires_at":1900000000},"latest_invoice":{"amount_due":13300,"currency":"usd"},"items":{"data":[{"id":"si_1","price":{"id":"price_pro_m","recurring":{"interval":"month"}}}]}}`)
+					fmt.Fprint(w, `{"payment_settings":{"save_default_payment_method":"on_subscription"},"id":"sub_1","customer":"cus_1","status":"active","pending_update":{"expires_at":1900000000},"latest_invoice":{"amount_due":13300,"currency":"usd"},"items":{"data":[{"id":"si_1","price":{"id":"price_pro_m","recurring":{"interval":"month"}}}]}}`)
 				} else {
-					fmt.Fprint(w, `{"id":"sub_1","customer":"cus_1","status":"active","items":{"data":[{"id":"si_1","price":{"id":"price_pro_y","recurring":{"interval":"year"}}}]}}`)
+					fmt.Fprint(w, `{"payment_settings":{"save_default_payment_method":"on_subscription"},"id":"sub_1","customer":"cus_1","status":"active","items":{"data":[{"id":"si_1","price":{"id":"price_pro_y","recurring":{"interval":"year"}}}]}}`)
 				}
 			})
 			p.cfg.SubscriptionPrices[domain.PlanPro][domain.IntervalYearly] = "price_pro_y"
@@ -129,7 +129,7 @@ func TestTrialPlanChangesPreserveTrial(t *testing.T) {
 							}
 							price, interval = targetPrice, to.stripeInterval
 						}
-						fmt.Fprintf(w, `{"id":"sub_trial","customer":"cus_trial","status":"trialing","currency":"usd","trial_end":%d,"current_period_end":%d,"items":{"data":[{"id":"si_trial","price":{"id":%q,"recurring":{"interval":%q}}}]}}`, trialEnd, trialEnd, price, interval)
+						fmt.Fprintf(w, `{"payment_settings":{"save_default_payment_method":"on_subscription"},"id":"sub_trial","customer":"cus_trial","status":"trialing","currency":"usd","trial_end":%d,"current_period_end":%d,"items":{"data":[{"id":"si_trial","price":{"id":%q,"recurring":{"interval":%q}}}]}}`, trialEnd, trialEnd, price, interval)
 					})
 					p.cfg.SubscriptionPrices[domain.PlanPro][domain.IntervalYearly] = "price_pro_y"
 					currentPrice = p.cfg.PriceFor(from.plan, from.interval)
@@ -277,7 +277,7 @@ func TestUpgradesResetCycleInPreviewAndChange(t *testing.T) {
 				w.Header().Set("Content-Type", "application/json")
 				switch r.URL.Path {
 				case "/v1/subscriptions/sub_1":
-					fmt.Fprintf(w, `{"id":"sub_1","currency":"usd","status":"active","current_period_end":%d,"items":{"data":[{"id":"si_1","price":{"id":%q,"recurring":{"interval":%q}}}]}}`,
+					fmt.Fprintf(w, `{"payment_settings":{"save_default_payment_method":"on_subscription"},"id":"sub_1","currency":"usd","status":"active","current_period_end":%d,"items":{"data":[{"id":"si_1","price":{"id":%q,"recurring":{"interval":%q}}}]}}`,
 						oldPeriodEnd, fromPrice, tc.fromStripeInt)
 				case "/v1/invoices/create_preview":
 					q := readForm(t, r)
@@ -344,7 +344,7 @@ func TestUpgradesResetCycleInPreviewAndChange(t *testing.T) {
 						return
 					}
 					if r.Method == http.MethodGet {
-						fmt.Fprintf(w, `{"id":"sub_1","customer":"cus_1","status":"active","current_period_end":%d,"items":{"data":[{"id":"si_1","price":{"id":%q,"recurring":{"interval":%q}}}]}}`,
+						fmt.Fprintf(w, `{"payment_settings":{"save_default_payment_method":"on_subscription"},"id":"sub_1","customer":"cus_1","status":"active","current_period_end":%d,"items":{"data":[{"id":"si_1","price":{"id":%q,"recurring":{"interval":%q}}}]}}`,
 							oldPeriodEnd, fromPrice, tc.fromStripeInt)
 						return
 					}
@@ -358,11 +358,11 @@ func TestUpgradesResetCycleInPreviewAndChange(t *testing.T) {
 						t.Errorf("unexpected upgrade update form: %v", form)
 					}
 					if pending {
-						fmt.Fprintf(w, `{"id":"sub_1","customer":"cus_1","status":"active","current_period_end":%d,"pending_update":{"expires_at":1900000000},"latest_invoice":{"amount_due":%d,"currency":"usd","hosted_invoice_url":"https://invoice.stripe.test/i/1"},"items":{"data":[{"id":"si_1","price":{"id":%q,"recurring":{"interval":%q}}}]}}`,
+						fmt.Fprintf(w, `{"payment_settings":{"save_default_payment_method":"on_subscription"},"id":"sub_1","customer":"cus_1","status":"active","current_period_end":%d,"pending_update":{"expires_at":1900000000},"latest_invoice":{"amount_due":%d,"currency":"usd","hosted_invoice_url":"https://invoice.stripe.test/i/1"},"items":{"data":[{"id":"si_1","price":{"id":%q,"recurring":{"interval":%q}}}]}}`,
 							oldPeriodEnd, tc.amountDueCents, fromPrice, tc.fromStripeInt)
 						return
 					}
-					fmt.Fprintf(w, `{"id":"sub_1","customer":"cus_1","status":"active","current_period_start":%d,"current_period_end":%d,"items":{"data":[{"id":"si_1","price":{"id":%q,"recurring":{"interval":%q}}}]}}`,
+					fmt.Fprintf(w, `{"payment_settings":{"save_default_payment_method":"on_subscription"},"id":"sub_1","customer":"cus_1","status":"active","current_period_start":%d,"current_period_end":%d,"items":{"data":[{"id":"si_1","price":{"id":%q,"recurring":{"interval":%q}}}]}}`,
 						newPeriodStart, tc.newPeriodEnd, toPrice, tc.toStripeInt)
 				})
 				p.cfg.SubscriptionPrices[domain.PlanPro][domain.IntervalYearly] = "price_pro_y"
@@ -414,7 +414,7 @@ func TestPreviewClampsNegativeOrZeroAmountDueWhenUnusedCreditExceedsNewInvoice(t
 				w.Header().Set("Content-Type", "application/json")
 				switch r.URL.Path {
 				case "/v1/subscriptions/sub_1":
-					fmt.Fprintf(w, `{"id":"sub_1","currency":"usd","status":"active","current_period_end":%d,"items":{"data":[{"id":"si_1","price":{"id":"price_pro_y","recurring":{"interval":"year"}}}]}}`, oldPeriodEnd)
+					fmt.Fprintf(w, `{"payment_settings":{"save_default_payment_method":"on_subscription"},"id":"sub_1","currency":"usd","status":"active","current_period_end":%d,"items":{"data":[{"id":"si_1","price":{"id":"price_pro_y","recurring":{"interval":"year"}}}]}}`, oldPeriodEnd)
 				case "/v1/invoices/create_preview":
 					if q := readForm(t, r); q.Get("subscription_details[billing_cycle_anchor]") != "now" || q.Get("subscription_details[proration_behavior]") != "always_invoice" {
 						t.Errorf("unexpected preview form: %v", q)
@@ -457,7 +457,7 @@ func TestPeriodEndPreviewSkipsUpcomingInvoice(t *testing.T) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		fmt.Fprintf(w, `{"id":"sub_1","currency":"usd","status":"active","current_period_end":%d,"items":{"data":[{"id":"si_1","price":{"id":"price_pro_y","recurring":{"interval":"year"}}}]}}`, currentEnd)
+		fmt.Fprintf(w, `{"payment_settings":{"save_default_payment_method":"on_subscription"},"id":"sub_1","currency":"usd","status":"active","current_period_end":%d,"items":{"data":[{"id":"si_1","price":{"id":"price_pro_y","recurring":{"interval":"year"}}}]}}`, currentEnd)
 	})
 	p.cfg.SubscriptionPrices[domain.PlanPro][domain.IntervalYearly] = "price_pro_y"
 
@@ -504,7 +504,7 @@ func TestTrialPlanChangesClockSkewAndMissingCurrentPeriod(t *testing.T) {
 				}
 				price, interval = "price_pro_y", "year"
 			}
-			fmt.Fprintf(w, `{"id":"sub_skew","customer":"cus_skew","status":"trialing","currency":"usd","trial_end":%d,"current_period_end":%d,"items":{"data":[{"id":"si_skew","price":{"id":%q,"recurring":{"interval":%q}}}]}}`, pastTrialEnd, pastTrialEnd, price, interval)
+			fmt.Fprintf(w, `{"payment_settings":{"save_default_payment_method":"on_subscription"},"id":"sub_skew","customer":"cus_skew","status":"trialing","currency":"usd","trial_end":%d,"current_period_end":%d,"items":{"data":[{"id":"si_skew","price":{"id":%q,"recurring":{"interval":%q}}}]}}`, pastTrialEnd, pastTrialEnd, price, interval)
 		})
 		p.cfg.SubscriptionPrices[domain.PlanPro][domain.IntervalYearly] = "price_pro_y"
 
@@ -534,7 +534,7 @@ func TestTrialPlanChangesClockSkewAndMissingCurrentPeriod(t *testing.T) {
 		trialEnd := time.Now().Add(60 * time.Hour).Unix()
 		p := stripeMock(t, func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
-			fmt.Fprintf(w, `{"id":"sub_no_period","customer":"cus_1","status":"trialing","currency":"","trial_start":%d,"trial_end":%d,"items":{"data":[{"id":"si_1","price":{"id":"price_starter_m","recurring":{"interval":"month"}}}]}}`, trialStart, trialEnd)
+			fmt.Fprintf(w, `{"payment_settings":{"save_default_payment_method":"on_subscription"},"id":"sub_no_period","customer":"cus_1","status":"trialing","currency":"","trial_start":%d,"trial_end":%d,"items":{"data":[{"id":"si_1","price":{"id":"price_starter_m","recurring":{"interval":"month"}}}]}}`, trialStart, trialEnd)
 		})
 		p.cfg.SubscriptionPrices[domain.PlanPro][domain.IntervalYearly] = "price_pro_y"
 
@@ -575,7 +575,7 @@ func TestTrialPlanChangesClockSkewAndMissingCurrentPeriod(t *testing.T) {
 				updates++
 				price = "price_pro_m"
 			}
-			fmt.Fprintf(w, `{"id":"sub_sched","customer":"cus_1","status":"trialing","currency":"usd","trial_end":%d,"current_period_end":%d,"schedule":{"id":"sub_sched_1","status":"released"},"items":{"data":[{"id":"si_1","price":{"id":%q,"recurring":{"interval":"month"}}}]}}`, trialEnd, trialEnd, price)
+			fmt.Fprintf(w, `{"payment_settings":{"save_default_payment_method":"on_subscription"},"id":"sub_sched","customer":"cus_1","status":"trialing","currency":"usd","trial_end":%d,"current_period_end":%d,"schedule":{"payment_settings":{"save_default_payment_method":"on_subscription"},"id":"sub_sched_1","status":"released"},"items":{"data":[{"id":"si_1","price":{"id":%q,"recurring":{"interval":"month"}}}]}}`, trialEnd, trialEnd, price)
 		})
 
 		snap, err := p.ChangeSubscription(t.Context(), "sub_sched", domain.SubscriptionChangeInput{
@@ -597,13 +597,13 @@ func TestTrialPlanChangesClockSkewAndMissingCurrentPeriod(t *testing.T) {
 			w.Header().Set("Content-Type", "application/json")
 			switch {
 			case r.Method == http.MethodGet && r.URL.Path == "/v1/subscriptions/sub_trial_sched":
-				fmt.Fprintf(w, `{"id":"sub_trial_sched","customer":"cus_1","status":"trialing","trial_end":%d,"current_period_end":%d,"schedule":"sub_sched_1","items":{"data":[{"id":"si_1","quantity":1,"price":{"id":"price_pro_m","recurring":{"interval":"month"}}}]}}`, trialEnd, trialEnd)
+				fmt.Fprintf(w, `{"payment_settings":{"save_default_payment_method":"on_subscription"},"id":"sub_trial_sched","customer":"cus_1","status":"trialing","trial_end":%d,"current_period_end":%d,"schedule":"sub_sched_1","items":{"data":[{"id":"si_1","quantity":1,"price":{"id":"price_pro_m","recurring":{"interval":"month"}}}]}}`, trialEnd, trialEnd)
 			case r.Method == http.MethodGet && r.URL.Path == "/v1/subscription_schedules/sub_sched_1":
-				fmt.Fprintf(w, `{"id":"sub_sched_1","status":"active","subscription":"sub_trial_sched","current_phase":{"start_date":%d,"end_date":%d}}`, start, trialEnd)
+				fmt.Fprintf(w, `{"payment_settings":{"save_default_payment_method":"on_subscription"},"id":"sub_sched_1","status":"active","subscription":"sub_trial_sched","current_phase":{"start_date":%d,"end_date":%d}}`, start, trialEnd)
 			case r.Method == http.MethodPost && r.URL.Path == "/v1/subscription_schedules/sub_sched_1":
 				form := readForm(t, r)
 				gotTrialEnd = form.Get("phases[0][trial_end]")
-				fmt.Fprintf(w, `{"id":"sub_sched_1","status":"active","subscription":"sub_trial_sched","current_phase":{"start_date":%d,"end_date":%d}}`, start, trialEnd)
+				fmt.Fprintf(w, `{"payment_settings":{"save_default_payment_method":"on_subscription"},"id":"sub_sched_1","status":"active","subscription":"sub_trial_sched","current_phase":{"start_date":%d,"end_date":%d}}`, start, trialEnd)
 			default:
 				t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
 				w.WriteHeader(http.StatusNotFound)

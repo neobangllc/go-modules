@@ -196,6 +196,10 @@ func (s *WebhookService) processParsed(ctx context.Context, parsed *port.Webhook
 		}
 	}
 
+	if err := s.syncPaymentMethod(ctx, parsed); err != nil {
+		return nil, err
+	}
+
 	if err := s.repo.MarkProcessed(ctx, s.provider.Name(), parsed.ProviderEventID); err != nil {
 		return nil, err
 	}
@@ -233,6 +237,39 @@ func (s *WebhookService) voidEndedSubscriptionInvoices(ctx context.Context, env 
 	}
 	if _, err := voider.VoidOpenInvoices(ctx, subID); err != nil {
 		return fmt.Errorf("billing: void open invoices of ended subscription: %w", err)
+	}
+	return nil
+}
+
+// syncPaymentMethod keeps the card a subscription is charged with equal to
+// the card the customer last paid with or chose (port.PaymentMethodSyncer).
+//
+// Turning on "save the paying card" is best effort: these events (checkout,
+// subscription created, failed invoice) carry the subscription state the
+// host must record even while the provider API is unreachable, and the
+// setting is applied again before every charge the module starts (end trial,
+// plan change) and on the next failed invoice. Copying a changed customer
+// card has no other trigger, so its failure leaves the event unprocessed for
+// the provider's retry.
+func (s *WebhookService) syncPaymentMethod(ctx context.Context, parsed *port.WebhookParseResult) error {
+	syncer, ok := s.provider.(port.PaymentMethodSyncer)
+	if !ok {
+		return nil
+	}
+	if subID := strings.TrimSpace(parsed.SavePaymentMethodSubscriptionID); subID != "" {
+		if err := syncer.EnsureSubscriptionSavesPaymentMethod(ctx, subID); err != nil {
+			slog.WarnContext(ctx, "billing: could not make subscription save the paying card",
+				"provider", s.provider.Name(),
+				"event_id", parsed.ProviderEventID,
+				"subscription_id", subID,
+				"error", err,
+			)
+		}
+	}
+	if customerID := strings.TrimSpace(parsed.DefaultPaymentMethodChangedCustomerID); customerID != "" {
+		if _, err := syncer.SyncCustomerDefaultPaymentMethod(ctx, customerID); err != nil {
+			return fmt.Errorf("billing: copy customer default card to subscriptions: %w", err)
+		}
 	}
 	return nil
 }

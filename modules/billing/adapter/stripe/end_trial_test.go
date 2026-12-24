@@ -40,6 +40,7 @@ func TestEndTrialNow_PaidSuccessAndIdempotencyKey(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"id":                   "sub_trial",
 				"object":               "subscription",
+				"payment_settings":     map[string]any{"save_default_payment_method": "on_subscription"},
 				"customer":             "cus_1",
 				"status":               "trialing",
 				"currency":             "usd",
@@ -67,6 +68,7 @@ func TestEndTrialNow_PaidSuccessAndIdempotencyKey(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"id":                   "sub_trial",
 				"object":               "subscription",
+				"payment_settings":     map[string]any{"save_default_payment_method": "on_subscription"},
 				"customer":             "cus_1",
 				"status":               "active",
 				"currency":             "usd",
@@ -169,6 +171,7 @@ func TestEndTrialNow_ClearsCancelAtPeriodEndDuringTrial(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"id":                   "sub_trial_canceling",
 				"object":               "subscription",
+				"payment_settings":     map[string]any{"save_default_payment_method": "on_subscription"},
 				"customer":             "cus_1",
 				"status":               "trialing",
 				"cancel_at_period_end": true,
@@ -180,6 +183,7 @@ func TestEndTrialNow_ClearsCancelAtPeriodEndDuringTrial(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"id":                   "sub_trial_canceling",
 				"object":               "subscription",
+				"payment_settings":     map[string]any{"save_default_payment_method": "on_subscription"},
 				"customer":             "cus_1",
 				"status":               "active",
 				"cancel_at_period_end": false,
@@ -225,19 +229,21 @@ func TestEndTrialNow_ClearsCancelAtTimestampDuringTrial(t *testing.T) {
 		switch r.Method {
 		case http.MethodGet:
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"id":        "sub_trial_cancel_at",
-				"object":    "subscription",
-				"customer":  "cus_1",
-				"status":    "trialing",
-				"cancel_at": trialEnd - 3600,
-				"trial_end": trialEnd,
-				"items":     map[string]any{"data": []any{map[string]any{"id": "si_1", "price": map[string]any{"id": "price_pro_m"}}}},
+				"id":               "sub_trial_cancel_at",
+				"object":           "subscription",
+				"payment_settings": map[string]any{"save_default_payment_method": "on_subscription"},
+				"customer":         "cus_1",
+				"status":           "trialing",
+				"cancel_at":        trialEnd - 3600,
+				"trial_end":        trialEnd,
+				"items":            map[string]any{"data": []any{map[string]any{"id": "si_1", "price": map[string]any{"id": "price_pro_m"}}}},
 			})
 		case http.MethodPost:
 			updateForms = append(updateForms, readForm(t, r))
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"id":                   "sub_trial_cancel_at",
 				"object":               "subscription",
+				"payment_settings":     map[string]any{"save_default_payment_method": "on_subscription"},
 				"customer":             "cus_1",
 				"status":               "active",
 				"current_period_start": trialEnd - 86400,
@@ -311,17 +317,19 @@ func TestEndTrialNow_PaymentFailedAndRequiresAction(t *testing.T) {
 				switch r.Method {
 				case http.MethodGet:
 					_ = json.NewEncoder(w).Encode(map[string]any{
-						"id":        "sub_fail",
-						"object":    "subscription",
-						"customer":  "cus_1",
-						"status":    "trialing",
-						"trial_end": trialEnd,
-						"items":     map[string]any{"data": []any{map[string]any{"id": "si_1", "price": map[string]any{"id": "price_pro_m"}}}},
+						"id":               "sub_fail",
+						"object":           "subscription",
+						"payment_settings": map[string]any{"save_default_payment_method": "on_subscription"},
+						"customer":         "cus_1",
+						"status":           "trialing",
+						"trial_end":        trialEnd,
+						"items":            map[string]any{"data": []any{map[string]any{"id": "si_1", "price": map[string]any{"id": "price_pro_m"}}}},
 					})
 				case http.MethodPost:
 					_ = json.NewEncoder(w).Encode(map[string]any{
 						"id":                   "sub_fail",
 						"object":               "subscription",
+						"payment_settings":     map[string]any{"save_default_payment_method": "on_subscription"},
 						"customer":             "cus_1",
 						"status":               tc.stripeStatus,
 						"currency":             "usd",
@@ -375,10 +383,11 @@ func TestEndTrialNow_RejectsNonTrialingStatuses(t *testing.T) {
 					updateCalls++
 				}
 				_ = json.NewEncoder(w).Encode(map[string]any{
-					"id":       "sub_non_trial",
-					"object":   "subscription",
-					"customer": "cus_1",
-					"status":   status,
+					"id":               "sub_non_trial",
+					"object":           "subscription",
+					"payment_settings": map[string]any{"save_default_payment_method": "on_subscription"},
+					"customer":         "cus_1",
+					"status":           status,
 				})
 			})
 			_, err := p.EndTrialNow(context.Background(), "sub_non_trial")
@@ -405,6 +414,7 @@ func TestPreviewEndTrial_SuccessAndClearsCancelFlag(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"id":                   "sub_trial",
 				"object":               "subscription",
+				"payment_settings":     map[string]any{"save_default_payment_method": "on_subscription"},
 				"customer":             "cus_1",
 				"status":               "trialing",
 				"currency":             "usd",
@@ -480,10 +490,11 @@ func TestPreviewEndTrial_RejectsNonTrialing(t *testing.T) {
 	p := stripeMock(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"id":       "sub_active",
-			"object":   "subscription",
-			"customer": "cus_1",
-			"status":   "active",
+			"id":               "sub_active",
+			"object":           "subscription",
+			"payment_settings": map[string]any{"save_default_payment_method": "on_subscription"},
+			"customer":         "cus_1",
+			"status":           "active",
 		})
 	})
 

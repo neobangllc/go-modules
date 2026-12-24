@@ -112,6 +112,12 @@ type SubscriptionSnapshot struct {
 	// unpaid (open), for example the failed renewal of a past_due
 	// subscription. Only provider reads that load the invoice set it.
 	OpenInvoice *OpenInvoice `json:",omitempty"`
+	// PaymentMethod is the card set on the subscription itself (Stripe
+	// subscription default_payment_method, then default_source). The
+	// provider charges it before the customer's default card. Only provider
+	// reads that load it set it; nil means "not loaded or none on the
+	// subscription", so callers fall back to the customer's default card.
+	PaymentMethod *PaymentMethodCard `json:",omitempty"`
 }
 
 // OpenInvoice is an unpaid invoice the customer can still pay.
