@@ -59,8 +59,9 @@ func TestEnsureSubscriptionSavesPaymentMethod(t *testing.T) {
 		wantUpdate bool
 	}{
 		{"off", fmt.Sprintf(offSettingsSubscription, "active", 0), true},
-		{"missing settings", `{"id":"sub_1","status":"trialing"}`, true},
-		{"already on", `{"id":"sub_1","status":"active","payment_settings":{"save_default_payment_method":"on_subscription"}}`, false},
+		{"missing settings", `{"id":"sub_1","status":"trialing","items":{"data":[{"id":"si_1","price":{"id":"price_pro_m","recurring":{"interval":"month"}}}]}}`, true},
+		{"already on", `{"id":"sub_1","status":"active","payment_settings":{"save_default_payment_method":"on_subscription"},"items":{"data":[{"id":"si_1","price":{"id":"price_pro_m","recurring":{"interval":"month"}}}]}}`, false},
+		{"other product's price", `{"id":"sub_1","status":"active","payment_settings":{"save_default_payment_method":"off"},"items":{"data":[{"id":"si_1","price":{"id":"price_other_product"}}]}}`, false},
 		{"canceled", fmt.Sprintf(offSettingsSubscription, "canceled", 0), false},
 		{"incomplete_expired", fmt.Sprintf(offSettingsSubscription, "incomplete_expired", 0), false},
 	}
@@ -180,12 +181,13 @@ func TestSyncCustomerDefaultPaymentMethod(t *testing.T) {
 				t.Errorf("list query = %v", rec.query)
 			}
 			fmt.Fprint(w, `{"object":"list","has_more":false,"data":[
-				{"id":"sub_old_card","status":"active","default_payment_method":"pm_old","payment_settings":{"save_default_payment_method":"off"}},
-				{"id":"sub_trial_old","status":"trialing","default_payment_method":"pm_old","payment_settings":{"save_default_payment_method":"on_subscription"}},
-				{"id":"sub_no_card","status":"past_due","default_payment_method":null},
-				{"id":"sub_current","status":"active","default_payment_method":"pm_new","payment_settings":{"save_default_payment_method":"on_subscription"}},
-				{"id":"sub_ended","status":"canceled","default_payment_method":"pm_old"},
-				{"id":"sub_expired","status":"incomplete_expired","default_payment_method":"pm_old"}
+				{"id":"sub_old_card","status":"active","default_payment_method":"pm_old","payment_settings":{"save_default_payment_method":"off"},"items":{"data":[{"id":"si_1","price":{"id":"price_pro_m","recurring":{"interval":"month"}}}]}},
+				{"id":"sub_trial_old","status":"trialing","default_payment_method":"pm_old","payment_settings":{"save_default_payment_method":"on_subscription"},"items":{"data":[{"id":"si_1","price":{"id":"price_pro_m","recurring":{"interval":"month"}}}]}},
+				{"id":"sub_no_card","status":"past_due","default_payment_method":null,"items":{"data":[{"id":"si_1","price":{"id":"price_pro_m","recurring":{"interval":"month"}}}]}},
+				{"id":"sub_current","status":"active","default_payment_method":"pm_new","payment_settings":{"save_default_payment_method":"on_subscription"},"items":{"data":[{"id":"si_1","price":{"id":"price_pro_m","recurring":{"interval":"month"}}}]}},
+				{"id":"sub_ended","status":"canceled","default_payment_method":"pm_old","items":{"data":[{"id":"si_1","price":{"id":"price_pro_m","recurring":{"interval":"month"}}}]}},
+				{"id":"sub_other_product","status":"active","default_payment_method":"pm_old","items":{"data":[{"id":"si_9","price":{"id":"price_other_product"}}]}},
+				{"id":"sub_expired","status":"incomplete_expired","default_payment_method":"pm_old","items":{"data":[{"id":"si_1","price":{"id":"price_pro_m","recurring":{"interval":"month"}}}]}}
 			]}`)
 		case rec.method == http.MethodPost:
 			fmt.Fprintf(w, `{"id":%q,"status":"active"}`, strings.TrimPrefix(rec.path, "/v1/subscriptions/"))
@@ -217,7 +219,7 @@ func TestSyncCustomerDefaultPaymentMethod(t *testing.T) {
 	}
 	want := []string{"/v1/subscriptions/sub_old_card", "/v1/subscriptions/sub_trial_old", "/v1/subscriptions/sub_no_card"}
 	if !slices.Equal(updated, want) {
-		t.Fatalf("updated = %v, want %v (ended and already-current subscriptions untouched)", updated, want)
+		t.Fatalf("updated = %v, want %v (ended, other-product and already-current subscriptions untouched)", updated, want)
 	}
 	// The setting is backfilled in the same request where it is still off.
 	if got := log.posts("/v1/subscriptions/sub_old_card")[0].Get("payment_settings[save_default_payment_method]"); got != "on_subscription" {
@@ -227,6 +229,40 @@ func TestSyncCustomerDefaultPaymentMethod(t *testing.T) {
 		t.Fatal("sub_trial_old already saves the card; do not resend the setting")
 	}
 }
+
+func TestSyncCustomerDefaultPaymentMethod_OneFailureDoesNotStopOthers(t *testing.T) {
+	log := &requestLog{}
+	p := stripeMock(t, func(w http.ResponseWriter, r *http.Request) {
+		rec := log.add(t, r)
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case rec.method == http.MethodGet && rec.path == "/v1/customers/cus_1":
+			fmt.Fprint(w, `{"id":"cus_1","object":"customer","invoice_settings":{"default_payment_method":"pm_new"}}`)
+		case rec.method == http.MethodGet && rec.path == "/v1/subscriptions":
+			fmt.Fprint(w, `{"object":"list","has_more":false,"data":[
+				{"id":"sub_a","status":"active","default_payment_method":"pm_old",`+testItems+`},
+				{"id":"sub_b","status":"active","default_payment_method":"pm_old",`+testItems+`}
+			]}`)
+		case rec.method == http.MethodPost && rec.path == "/v1/subscriptions/sub_a":
+			w.WriteHeader(http.StatusBadRequest)
+			fmt.Fprint(w, `{"error":{"type":"invalid_request_error","message":"nope"}}`)
+		case rec.method == http.MethodPost && rec.path == "/v1/subscriptions/sub_b":
+			fmt.Fprint(w, `{"id":"sub_b","status":"active"}`)
+		default:
+			t.Errorf("unexpected request %s %s", rec.method, rec.path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	n, err := p.SyncCustomerDefaultPaymentMethod(context.Background(), "cus_1")
+	if err == nil || !strings.Contains(err.Error(), "sub_a") {
+		t.Fatalf("err = %v, want the sub_a failure", err)
+	}
+	if n != 1 || len(log.posts("/v1/subscriptions/sub_b")) != 1 {
+		t.Fatalf("changed = %d, sub_b updates = %d; sub_b must still be updated", n, len(log.posts("/v1/subscriptions/sub_b")))
+	}
+}
+
+const testItems = `"items":{"data":[{"id":"si_1","price":{"id":"price_pro_m","recurring":{"interval":"month"}}}]}`
 
 func TestSyncCustomerDefaultPaymentMethod_NoCustomerDefault(t *testing.T) {
 	log := &requestLog{}
@@ -256,6 +292,7 @@ func TestGetSubscription_ReportsSubscriptionCard(t *testing.T) {
 		{"default_payment_method", `"default_payment_method":{"id":"pm_1","object":"payment_method","card":{"brand":"visa","last4":"0341","exp_month":1,"exp_year":2031}},"default_source":{"id":"card_1","object":"card","brand":"Visa","last4":"1111"}`, "0341"},
 		{"default_source fallback", `"default_payment_method":null,"default_source":{"id":"card_1","object":"card","brand":"Visa","last4":"1111","exp_month":2,"exp_year":2032}`, "1111"},
 		{"none", `"default_payment_method":null,"default_source":null`, ""},
+		{"non-card default_payment_method wins over default_source", `"default_payment_method":{"id":"pm_link","object":"payment_method","type":"link"},"default_source":{"id":"card_1","object":"card","brand":"Visa","last4":"1111"}`, ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

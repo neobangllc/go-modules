@@ -2,6 +2,7 @@ package stripe
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -38,6 +39,11 @@ func (p *Provider) EnsureSubscriptionSavesPaymentMethod(ctx context.Context, sub
 	if err != nil {
 		return fmt.Errorf("stripe: read subscription payment settings: %w", err)
 	}
+	if !p.isConfiguredPlanSubscription(current) {
+		// The Stripe account may be shared with other products; leave
+		// their subscriptions alone.
+		return nil
+	}
 	return p.ensureSaveDefaultPaymentMethod(ctx, current)
 }
 
@@ -65,10 +71,12 @@ func (p *Provider) ensureSaveDefaultPaymentMethod(ctx context.Context, sub *stri
 
 // SyncCustomerDefaultPaymentMethod sets the customer's current default card
 // (invoice_settings.default_payment_method) as the default card of each of the
-// customer's subscriptions that has not ended (port.PaymentMethodSyncer). It
-// reads the customer instead of trusting the webhook payload, so a late or
-// repeated event applies the current card, not an old one. It returns how many
-// subscriptions it changed.
+// customer's subscriptions on a configured plan price that has not ended
+// (port.PaymentMethodSyncer). It reads the customer instead of trusting the
+// webhook payload, so a late or repeated event applies the customer's card as
+// it is now rather than the one in the event. It returns how many
+// subscriptions it changed; one failing subscription does not stop the
+// others, and the failures are returned together.
 func (p *Provider) SyncCustomerDefaultPaymentMethod(ctx context.Context, customerID string) (int, error) {
 	if !p.cfg.Enabled {
 		return 0, domain.ErrProviderDisabled
@@ -99,7 +107,7 @@ func (p *Provider) SyncCustomerDefaultPaymentMethod(ctx context.Context, custome
 	iter := subscription.List(listParams)
 	for iter.Next() {
 		sub := iter.Subscription()
-		if sub == nil || sub.ID == "" || subscriptionEnded(sub.Status) {
+		if sub == nil || sub.ID == "" || subscriptionEnded(sub.Status) || !p.isConfiguredPlanSubscription(sub) {
 			continue
 		}
 		if sub.DefaultPaymentMethod != nil && sub.DefaultPaymentMethod.ID == pmID && savesDefaultPaymentMethod(sub) {
@@ -111,24 +119,39 @@ func (p *Provider) SyncCustomerDefaultPaymentMethod(ctx context.Context, custome
 		return 0, fmt.Errorf("stripe: list customer subscriptions: %w", err)
 	}
 
+	changed := 0
+	var errs []error
 	for _, sub := range targets {
 		params := &stripesdk.SubscriptionParams{DefaultPaymentMethod: stripesdk.String(pmID)}
 		if !savesDefaultPaymentMethod(sub) {
-			// Same request: no pending_if_incomplete here, so Stripe accepts it.
+			// Same request: no pending_if_incomplete here, so Stripe accepts it
+			// (also on incomplete subscriptions; sandbox, 2026-12-24).
 			params.PaymentSettings = &stripesdk.SubscriptionPaymentSettingsParams{
 				SaveDefaultPaymentMethod: stripesdk.String(string(stripesdk.SubscriptionPaymentSettingsSaveDefaultPaymentMethodOnSubscription)),
 			}
 		}
 		params.Context = ctx
 		if _, err := subscription.Update(sub.ID, params); err != nil {
-			return 0, fmt.Errorf("stripe: set subscription %s default payment method: %w", sub.ID, err)
+			errs = append(errs, fmt.Errorf("stripe: set subscription %s default payment method: %w", sub.ID, err))
+			continue
 		}
+		changed++
 	}
-	if len(targets) > 0 {
+	if changed > 0 {
 		slog.InfoContext(ctx, "stripe: customer default card copied to subscriptions",
-			"customer_id", customerID, "payment_method_id", pmID, "subscriptions", len(targets))
+			"customer_id", customerID, "payment_method_id", pmID, "subscriptions", changed)
 	}
-	return len(targets), nil
+	return changed, errors.Join(errs...)
+}
+
+// isConfiguredPlanSubscription reports whether the subscription's first item
+// uses one of the configured plan prices, i.e. it belongs to this host.
+func (p *Provider) isConfiguredPlanSubscription(sub *stripesdk.Subscription) bool {
+	if sub == nil || sub.Items == nil || len(sub.Items.Data) == 0 || sub.Items.Data[0] == nil || sub.Items.Data[0].Price == nil {
+		return false
+	}
+	plan, _ := p.cfg.PlanForPrice(sub.Items.Data[0].Price.ID)
+	return plan != domain.PlanFree && plan != ""
 }
 
 func savesDefaultPaymentMethod(sub *stripesdk.Subscription) bool {
@@ -142,13 +165,15 @@ func subscriptionEnded(status stripesdk.SubscriptionStatus) bool {
 
 // subscriptionCard returns the card set on the subscription itself, in the
 // order Stripe charges: default_payment_method, then default_source. Both
-// must be expanded; an unexpanded reference has no card details.
+// must be expanded; an unexpanded reference has no card details. A
+// default_payment_method that is not a card (Link, a bank debit) is what
+// Stripe charges, so default_source is not used in its place.
 func subscriptionCard(sub *stripesdk.Subscription) *domain.PaymentMethodCard {
 	if sub == nil {
 		return nil
 	}
-	if card := paymentMethodCard(sub.DefaultPaymentMethod); card != nil {
-		return card
+	if sub.DefaultPaymentMethod != nil && sub.DefaultPaymentMethod.ID != "" {
+		return paymentMethodCard(sub.DefaultPaymentMethod)
 	}
 	return sourceCard(sub.DefaultSource)
 }

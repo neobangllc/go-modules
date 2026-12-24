@@ -26,7 +26,10 @@ top-level [VERSIONING.md](../../VERSIONING.md).
   - A `customer.updated` webhook that changes
     `invoice_settings.default_payment_method` copies the customer's current
     default card onto each of its subscriptions that has not ended. A failure
-    leaves the event unprocessed for the provider's retry. **Hosts must add
+    leaves the event unprocessed for the provider's retry.
+  - Both webhook syncs only touch subscriptions whose price is one of the
+    configured plan prices, so other products sharing the Stripe account are
+    left alone. **Hosts must add
     `customer.updated` to the Stripe webhook endpoint's events.**
   - `GET /stripe/subscription` `payment_method` now shows the card the next
     charge uses: the subscription's card (`default_payment_method`, then
