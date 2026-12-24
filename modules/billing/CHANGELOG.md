@@ -17,9 +17,10 @@ top-level [VERSIONING.md](../../VERSIONING.md).
   old one while the billing page showed the new one.
   - Subscriptions now get `payment_settings.save_default_payment_method=on_subscription`,
     so the card that pays any of their invoices becomes the subscription's
-    card. It is set on `checkout.session.completed`,
-    `customer.subscription.created` and `invoice.payment_failed` webhooks
-    (best effort: a provider error is logged and the event still completes),
+    card. It is set on `customer.subscription.created` (every new
+    subscription, Checkout ones included; skipped when the payload already
+    shows it on) and `invoice.payment_failed` webhooks (best effort: a
+    provider error is logged and the event still completes),
     and before `EndTrialNow` and `ChangeSubscription` charge (in a request of
     its own; Stripe rejects it together with `pending_if_incomplete`).
     Existing subscriptions get it at their next such event; no backfill.

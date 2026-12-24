@@ -82,10 +82,10 @@ func (p *Provider) parseProviderEvent(ctx context.Context, ev stripesdk.Event, p
 
 	switch string(ev.Type) {
 	case "customer.subscription.created":
-		out.SavePaymentMethodSubscriptionID = strings.TrimSpace(getString(data, "id"))
-	case "checkout.session.completed", "checkout.session.async_payment_succeeded":
-		if getString(data, "mode") == "subscription" {
-			out.SavePaymentMethodSubscriptionID = out.CheckoutSubscriptionID
+		// Fires for every new subscription, Checkout ones included. Skip the
+		// provider call when the payload already shows nothing to do.
+		if p.subscriptionPayloadNeedsSaveDefault(data) {
+			out.SavePaymentMethodSubscriptionID = strings.TrimSpace(getString(data, "id"))
 		}
 	case "invoice.payment_failed":
 		out.SavePaymentMethodSubscriptionID = invoiceSubscriptionID(data)
@@ -634,4 +634,24 @@ func customerDefaultPaymentMethodChanged(prev map[string]any) bool {
 	}
 	_, changed := settings["default_payment_method"]
 	return changed
+}
+
+// subscriptionPayloadNeedsSaveDefault reports whether a subscription object
+// from a webhook may still need save_default_payment_method turned on: it is
+// on a configured plan price, has not ended, and the setting is not on yet.
+func (p *Provider) subscriptionPayloadNeedsSaveDefault(sub map[string]any) bool {
+	switch getString(sub, "status") {
+	case "canceled", "incomplete_expired":
+		return false
+	}
+	if getString(getMap(sub, "payment_settings"), "save_default_payment_method") == "on_subscription" {
+		return false
+	}
+	items, _ := getMap(sub, "items")["data"].([]any)
+	if len(items) == 0 {
+		return false
+	}
+	item, _ := items[0].(map[string]any)
+	plan, _ := p.cfg.PlanForPrice(stripeObjectID(item, "price"))
+	return plan != domain.PlanFree && plan != ""
 }

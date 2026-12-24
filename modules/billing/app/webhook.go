@@ -244,8 +244,8 @@ func (s *WebhookService) voidEndedSubscriptionInvoices(ctx context.Context, env 
 // syncPaymentMethod keeps the card a subscription is charged with equal to
 // the card the customer last paid with or chose (port.PaymentMethodSyncer).
 //
-// Turning on "save the paying card" is best effort: these events (checkout,
-// subscription created, failed invoice) carry the subscription state the
+// Turning on "save the paying card" is best effort: these events
+// (subscription created, failed invoice) carry the subscription state the
 // host must record even while the provider API is unreachable, and the
 // setting is applied again before every charge the module starts (end trial,
 // plan change) and on the next failed invoice. Copying a changed customer

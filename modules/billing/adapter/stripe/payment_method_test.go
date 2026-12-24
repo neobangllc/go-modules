@@ -363,8 +363,20 @@ func TestParseWebhook_PaymentMethodSyncHints(t *testing.T) {
 		},
 		{
 			name:    "subscription created",
-			payload: `{"id":"evt_sc","object":"event","type":"customer.subscription.created","created":1700000000,"data":{"object":{"id":"sub_new","object":"subscription","customer":"cus_1","status":"trialing","items":{"data":[]}}}}`,
+			payload: `{"id":"evt_sc","object":"event","type":"customer.subscription.created","created":1700000000,"data":{"object":{"id":"sub_new","object":"subscription","customer":"cus_1","status":"trialing","payment_settings":{"save_default_payment_method":"off"},"items":{"data":[{"id":"si_1","price":{"id":"price_pro_m"}}]}}}}`,
 			wantSub: "sub_new",
+		},
+		{
+			name:    "subscription created already saving the card",
+			payload: `{"id":"evt_sc2","object":"event","type":"customer.subscription.created","created":1700000000,"data":{"object":{"id":"sub_new","object":"subscription","customer":"cus_1","status":"trialing","payment_settings":{"save_default_payment_method":"on_subscription"},"items":{"data":[{"id":"si_1","price":{"id":"price_pro_m"}}]}}}}`,
+		},
+		{
+			name:    "subscription created for another product",
+			payload: `{"id":"evt_sc3","object":"event","type":"customer.subscription.created","created":1700000000,"data":{"object":{"id":"sub_other","object":"subscription","customer":"cus_1","status":"active","items":{"data":[{"id":"si_1","price":{"id":"price_other_product"}}]}}}}`,
+		},
+		{
+			name:    "subscription created already ended",
+			payload: `{"id":"evt_sc4","object":"event","type":"customer.subscription.created","created":1700000000,"data":{"object":{"id":"sub_gone","object":"subscription","customer":"cus_1","status":"incomplete_expired","items":{"data":[{"id":"si_1","price":{"id":"price_pro_m"}}]}}}}`,
 		},
 		{
 			name:    "invoice payment failed",
