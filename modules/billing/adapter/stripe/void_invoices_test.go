@@ -206,3 +206,31 @@ func TestVoidOpenInvoices_FailureDoesNotSkipOtherInvoices(t *testing.T) {
 		t.Fatalf("voided = %d, status = %v; want in_next voided", n, f.status)
 	}
 }
+
+// VoidInvoice voids only the invoice it is given; an invoice paid or voided
+// meanwhile is done, not an error.
+func TestVoidInvoice_VoidsOnlyThatInvoice(t *testing.T) {
+	f := newFakeInvoiceStripe(t)
+	f.add("in_pending", "open")
+	f.add("in_old", "uncollectible")
+	f.add("in_paid", "paid")
+	p := stripeMock(t, f.handler)
+
+	if voided, err := p.VoidInvoice(context.Background(), "in_pending"); err != nil || !voided {
+		t.Fatalf("VoidInvoice = %v, %v; want true, nil", voided, err)
+	}
+	if f.status["in_pending"] != "void" || f.status["in_old"] != "uncollectible" {
+		t.Fatalf("status = %v", f.status)
+	}
+	if voided, err := p.VoidInvoice(context.Background(), "in_paid"); err != nil || voided {
+		t.Fatalf("paid VoidInvoice = %v, %v; want false, nil", voided, err)
+	}
+	if voided, err := p.VoidInvoice(context.Background(), "in_pending"); err != nil || voided {
+		t.Fatalf("repeat VoidInvoice = %v, %v; want false, nil", voided, err)
+	}
+	f.add("in_stuck", "open")
+	f.voidRejects["in_stuck"] = true
+	if _, err := p.VoidInvoice(context.Background(), "in_stuck"); err == nil {
+		t.Fatal("VoidInvoice of a still-open invoice that Stripe rejected must fail")
+	}
+}

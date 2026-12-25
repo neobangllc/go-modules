@@ -508,6 +508,23 @@ func (p *Provider) VoidOpenInvoices(ctx context.Context, subID string) (int, err
 	return n, err
 }
 
+// VoidInvoice voids one invoice (port.SingleInvoiceVoider). An invoice that
+// is already void or was paid meanwhile reports false without an error.
+func (p *Provider) VoidInvoice(ctx context.Context, invoiceID string) (bool, error) {
+	if !p.cfg.Enabled {
+		return false, domain.ErrProviderDisabled
+	}
+	invoiceID = strings.TrimSpace(invoiceID)
+	if invoiceID == "" {
+		return false, fmt.Errorf("%w: invoice_id required", domain.ErrInvalidInput)
+	}
+	voided, err := p.voidInvoice(ctx, invoiceID)
+	if err == nil && voided {
+		slog.InfoContext(ctx, "stripe: voided invoice", "invoice_id", invoiceID)
+	}
+	return voided, err
+}
+
 // voidOpenInvoices voids every open or uncollectible invoice of the
 // subscription and returns how many it voided. The immediate cancellation and
 // the customer.subscription.deleted webhook both void the same invoices, so

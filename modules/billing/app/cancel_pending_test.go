@@ -36,12 +36,19 @@ func (p *scriptedProvider) GetSubscription(_ context.Context, _ string) (*domain
 	return &snap, nil
 }
 
-func (p *scriptedProvider) VoidOpenInvoices(_ context.Context, _ string) (int, error) {
-	p.calls = append(p.calls, "void")
+func (p *scriptedProvider) VoidInvoice(_ context.Context, id string) (bool, error) {
+	p.calls = append(p.calls, "void:"+id)
 	if p.voidErr != nil {
-		return 0, p.voidErr
+		return false, p.voidErr
 	}
-	return 1, nil
+	return true, nil
+}
+
+// VoidOpenInvoices must not be used for a pending payment: it would void
+// other unpaid invoices too.
+func (p *scriptedProvider) VoidOpenInvoices(_ context.Context, _ string) (int, error) {
+	p.calls = append(p.calls, "void all")
+	return 0, nil
 }
 
 func (p *scriptedProvider) CancelSubscription(ctx context.Context, subID string, mode domain.CancelMode) error {
@@ -102,7 +109,7 @@ func TestCancel_PendingPaymentVoidsInvoiceThenCancelsAtPeriodEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Cancel: %v", err)
 	}
-	if got, want := prov.calls, []string{"get", "void", "get", "cancel", "get"}; !equalStrings(got, want) {
+	if got, want := prov.calls, []string{"get", "void:in_pending", "get", "cancel", "get"}; !equalStrings(got, want) {
 		t.Fatalf("calls = %v, want %v", got, want)
 	}
 	if res.Mode != domain.CancelAtPeriodEnd || res.EffectiveAt == nil || !res.EffectiveAt.Equal(*before.TrialEnd) {
@@ -185,7 +192,7 @@ func TestCancel_PendingPaymentPaidDuringVoidIsAConflict(t *testing.T) {
 			if prov.cancelCalls != 0 || len(subs.writes) != 0 || len(bus.Published()) != 0 {
 				t.Fatalf("cancel calls = %d, writes = %d, published = %d", prov.cancelCalls, len(subs.writes), len(bus.Published()))
 			}
-			if got, want := prov.calls, []string{"get", "void", "get"}; !equalStrings(got, want) {
+			if got, want := prov.calls, []string{"get", "void:in_pending", "get"}; !equalStrings(got, want) {
 				t.Fatalf("calls = %v, want %v", got, want)
 			}
 		})
@@ -216,6 +223,21 @@ func TestCancel_PendingPaymentVoidOrReadFailureCancelsNothing(t *testing.T) {
 				t.Fatalf("cancel calls = %d, writes = %d", prov.cancelCalls, len(subs.writes))
 			}
 		})
+	}
+}
+
+// A pending payment whose invoice is not open any more (paid or voided
+// between the reads) voids nothing; the read after it decides.
+func TestCancel_PendingPaymentWithoutOpenInvoiceVoidsNothing(t *testing.T) {
+	before := pendingTrial()
+	before.OpenInvoice = nil
+	prov := &scriptedProvider{mockProvider: newMockProvider(), reads: []*domain.SubscriptionSnapshot{before}}
+	svc := NewSubscriptionService(prov, pendingCustomer(), newMockBus())
+	if _, err := svc.Cancel(context.Background(), "u1", domain.CancelAtPeriodEnd); !errors.Is(err, domain.ErrPendingSubscriptionChange) {
+		t.Fatalf("err = %v", err)
+	}
+	if got, want := prov.calls, []string{"get", "get"}; !equalStrings(got, want) {
+		t.Fatalf("calls = %v, want %v", got, want)
 	}
 }
 
@@ -317,6 +339,28 @@ func TestReactivate_RefusesPendingPayment(t *testing.T) {
 	}
 	if prov.reactivateCalls != 0 {
 		t.Fatal("unexpected provider reactivation")
+	}
+}
+
+// Resume stores the subscription read back too, so a cancellation stored by
+// Cancel is replaced at once instead of waiting for (and possibly outranking)
+// the resume webhook.
+func TestReactivate_StoresSnapshot(t *testing.T) {
+	prov := newMockProvider()
+	prov.subSnapshot = canceledAtPeriodEnd(pendingTrial())
+	subs := &mockSubscriptionRepo{}
+	svc := NewSubscriptionService(prov, pendingCustomer(), newMockBus()).WithSubscriptions(subs)
+	if _, err := svc.Reactivate(context.Background(), "u1"); err != nil {
+		t.Fatalf("Reactivate: %v", err)
+	}
+	if len(subs.writes) != 1 || subs.writes[0].snapshot.CancelAtPeriodEnd || subs.writes[0].providerEventID != "reactivate:sub_x" ||
+		subs.writes[0].snapshot.ProductType != domain.ProductSubscription {
+		t.Fatalf("writes = %+v", subs.writes)
+	}
+	subs.err = errors.New("db down")
+	prov.subSnapshot = canceledAtPeriodEnd(pendingTrial())
+	if _, err := svc.Reactivate(context.Background(), "u1"); !errors.Is(err, subs.err) {
+		t.Fatalf("err = %v, want store error", err)
 	}
 }
 
