@@ -503,7 +503,7 @@ func (p *Provider) VoidOpenInvoices(ctx context.Context, subID string) (int, err
 	}
 	n, err := p.voidOpenInvoices(ctx, subID)
 	if err == nil && n > 0 {
-		slog.InfoContext(ctx, "stripe: voided open invoices of ended subscription", "subscription_id", subID, "voided_invoices", n)
+		slog.InfoContext(ctx, "stripe: voided open invoices", "subscription_id", subID, "voided_invoices", n)
 	}
 	return n, err
 }

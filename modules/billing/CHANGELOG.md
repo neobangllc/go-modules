@@ -7,6 +7,33 @@ top-level [VERSIONING.md](../../VERSIONING.md).
 
 ## [Unreleased]
 
+### Changed
+
+- **`SubscriptionService.Cancel` cancels a subscription with a pending
+  payment instead of refusing it.** A change waiting for its payment
+  (`PendingPayment`: ending the trial early, or an upgrade whose charge
+  failed) used to return `ErrPendingSubscriptionChange`. Now, when the
+  provider implements `port.InvoiceVoider` (Stripe does), the open invoice
+  is voided first (Stripe then drops the pending update), the subscription is
+  read again, and it is canceled with the requested mode. When that read
+  shows the invoice was paid in the meantime (status, price, period start or
+  trial end changed), or the payment is still pending, or a schedule
+  appeared, nothing is canceled and `ErrPendingSubscriptionChange` is
+  returned (HTTP 409, reason `subscription_change_pending`): the client
+  reloads and shows the new state. A failed void or read returns that failure
+  and cancels nothing. Providers without `InvoiceVoider` keep the old
+  refusal; a scheduled change still blocks cancellation.
+- **`Cancel` stores the subscription right after canceling.** When a
+  `SubscriptionRepository` is attached (`WithSubscriptions`), the
+  subscription is read back from the provider and stored with
+  `UpsertSnapshot` (event id `cancel:<subscription id>`), so hosts that read
+  or cache the stored row see `cancel_at_period_end` before the webhook
+  arrives. A failed store returns an error (repeating the cancel is safe); a
+  failed read-back only logs a warning and stores nothing.
+- **`SubscriptionService.Reactivate` returns `ErrPendingSubscriptionChange`
+  while a payment is pending**, instead of renewing a subscription whose
+  change is still unpaid. No storage changes.
+
 ### Fixed
 
 - **Renewals and plan changes charge the card the customer switched to.**

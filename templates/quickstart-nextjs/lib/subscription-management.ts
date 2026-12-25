@@ -140,7 +140,9 @@ export async function cancelRenewalForSubscription(deps: ScheduleDependencies & 
     if (!deps.current()) return null;
     return { state: subscriptionRenewalAction(latest) ? "unconfirmed" : "ended", subscription: latest };
   }
-  if (latest.pending_payment) return { state: "blocked", subscription: latest };
+  // A pending payment alone does not block: the server voids its invoice
+  // first and answers 409 subscription_change_pending if it was paid meanwhile.
+  if (latest.pending_payment && latest.scheduled_change) return { state: "blocked", subscription: latest };
   if (latest.scheduled_change) {
     await deps.removeSchedule();
     if (!deps.current()) return null;

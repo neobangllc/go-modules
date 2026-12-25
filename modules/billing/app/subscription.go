@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -63,6 +64,17 @@ type ChangeResult struct {
 // voids its open invoices so nothing more is charged, the canceled snapshot is
 // stored, and SubscriptionCanceled is published. The requested mode is
 // ignored in that case and the result's Mode is domain.CancelImmediately.
+//
+// A change waiting for its payment (PendingPayment: ending the trial early or
+// an upgrade whose charge failed) does not block cancellation: its open
+// invoice is voided first, and when the subscription read back shows the
+// invoice was paid in the meantime, ErrPendingSubscriptionChange is returned
+// and nothing is canceled (see discardPendingPayment). A scheduled change
+// still returns ErrPendingSubscriptionChange.
+//
+// After a successful cancellation the subscription is read back and stored
+// through the SubscriptionRepository (when attached), so readers of the
+// stored row see the cancellation before the webhook arrives.
 func (s *SubscriptionService) Cancel(ctx context.Context, userID string, mode domain.CancelMode) (*CancelResult, error) {
 	userID = strings.TrimSpace(userID)
 	if !mode.Valid() {
@@ -87,8 +99,13 @@ func (s *SubscriptionService) Cancel(ctx context.Context, userID string, mode do
 			return s.cancelNow(ctx, userID, cust, subID, canceler)
 		}
 	}
-	if current != nil && (current.ScheduledChange != nil || current.PendingPayment != nil) {
+	if current != nil && current.ScheduledChange != nil {
 		return nil, domain.ErrPendingSubscriptionChange
+	}
+	if current != nil && current.PendingPayment != nil {
+		if err := s.discardPendingPayment(ctx, subID, *current); err != nil {
+			return nil, err
+		}
 	}
 	if err := s.provider.CancelSubscription(ctx, subID, mode); err != nil {
 		return nil, err
@@ -100,9 +117,29 @@ func (s *SubscriptionService) Cancel(ctx context.Context, userID string, mode do
 		effectiveAt = &t
 	}
 
-	snap, _ := s.provider.GetSubscription(ctx, subID)
-	if snap == nil {
+	// Read the subscription back and store it at once, so a host that caches
+	// the stored subscription does not keep showing it as renewing until the
+	// webhook arrives. A failed read leaves the stored row to the webhook.
+	snap, readErr := s.provider.GetSubscription(ctx, subID)
+	if readErr != nil || snap == nil {
+		if readErr != nil {
+			slog.WarnContext(ctx, "billing: read subscription after cancellation failed; stored snapshot left to the webhook",
+				"subscription_id", subID, "error", readErr)
+		}
 		snap = &domain.SubscriptionSnapshot{ProviderSubscriptionID: subID, ProviderCustomerID: cust.ProviderCustomerID}
+	} else if s.subs != nil {
+		if snap.ProviderSubscriptionID == "" {
+			snap.ProviderSubscriptionID = subID
+		}
+		if snap.ProviderCustomerID == "" {
+			snap.ProviderCustomerID = cust.ProviderCustomerID
+		}
+		if snap.ProductType == "" {
+			snap.ProductType = domain.ProductSubscription
+		}
+		if _, err := s.subs.UpsertSnapshot(ctx, userID, s.provider.Name(), *snap, time.Now().UTC(), "cancel:"+subID); err != nil {
+			return nil, fmt.Errorf("billing: persist canceling snapshot: %w", err)
+		}
 	}
 	if effectiveAt == nil {
 		effectiveAt = snap.CancelEffectiveAt
@@ -128,6 +165,59 @@ func (s *SubscriptionService) Cancel(ctx context.Context, userID string, mode do
 		EffectiveAt:            effectiveAt,
 		Snapshot:               snap,
 	}, nil
+}
+
+// discardPendingPayment voids the open invoice of a change that is waiting
+// for its payment (ending the trial early, an upgrade), which makes the
+// provider drop the pending update, so the subscription can then be canceled
+// at period end without that invoice still being payable.
+//
+// The customer may pay the invoice while it is being voided. The
+// subscription is therefore read again after the void: when the update has
+// gone through (status, price, period or trial end changed) or is still
+// pending, ErrPendingSubscriptionChange is returned and nothing is canceled,
+// so the client reloads and shows the new state.
+func (s *SubscriptionService) discardPendingPayment(ctx context.Context, subID string, before domain.SubscriptionSnapshot) error {
+	voider, ok := s.provider.(port.InvoiceVoider)
+	if !ok {
+		return domain.ErrPendingSubscriptionChange
+	}
+	voided, err := voider.VoidOpenInvoices(ctx, subID)
+	if err != nil {
+		return fmt.Errorf("billing: void pending payment invoice: %w", err)
+	}
+	after, err := s.provider.GetSubscription(ctx, subID)
+	if err != nil {
+		return fmt.Errorf("billing: read subscription after voiding pending payment: %w", err)
+	}
+	if after == nil || pendingPaymentSettled(before, *after) {
+		slog.InfoContext(ctx, "billing: pending payment settled before cancellation; not canceled",
+			"subscription_id", subID, "voided_invoices", voided)
+		return fmt.Errorf("billing: pending payment settled before cancellation: %w", domain.ErrPendingSubscriptionChange)
+	}
+	slog.InfoContext(ctx, "billing: pending payment discarded before cancellation",
+		"subscription_id", subID, "voided_invoices", voided)
+	return nil
+}
+
+// pendingPaymentSettled reports whether the subscription read after voiding
+// its pending payment no longer matches the one read before, or still has the
+// payment pending: the invoice was paid (the update applied) or the
+// subscription moved on, so it must not be canceled on the old reading.
+func pendingPaymentSettled(before, after domain.SubscriptionSnapshot) bool {
+	return after.PendingPayment != nil ||
+		after.ScheduledChange != nil ||
+		after.Status != before.Status ||
+		after.ProviderPriceID != before.ProviderPriceID ||
+		!sameTime(after.PeriodStart, before.PeriodStart) ||
+		!sameTime(after.TrialEnd, before.TrialEnd)
+}
+
+func sameTime(a, b *time.Time) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return a.Equal(*b)
 }
 
 // subscriptionUnpaid reports a subscription whose current period was never
@@ -267,6 +357,12 @@ func (s *SubscriptionService) Reactivate(ctx context.Context, userID string) (st
 	current, err := s.provider.GetSubscription(ctx, subID)
 	if err != nil {
 		return "", err
+	}
+	if current != nil && current.PendingPayment != nil {
+		// Canceling discards a pending payment, so a pending payment on a
+		// canceled subscription is not expected; resuming it would renew a
+		// subscription whose change is still unpaid.
+		return "", domain.ErrPendingSubscriptionChange
 	}
 	if current == nil || !subscriptionCanReactivate(*current, time.Now().UTC()) {
 		return "", domain.ErrNoSubscriptionToReactive

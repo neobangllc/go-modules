@@ -135,7 +135,9 @@ type ImmediateCanceler interface {
 // already void count as done, so the call is safe to repeat. The webhook service uses it when the provider
 // reports a subscription ended (for example Stripe cancelling it after the
 // last failed retry), so an unpaid invoice of an ended subscription can no
-// longer be paid.
+// longer be paid. SubscriptionService.Cancel uses it to discard a pending
+// payment (voiding its invoice drops the provider's pending update) before
+// canceling at period end.
 type InvoiceVoider interface {
 	VoidOpenInvoices(ctx context.Context, providerSubscriptionID string) (int, error)
 }
