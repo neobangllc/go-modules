@@ -172,6 +172,12 @@ func SubscriptionOf(ctx context.Context, db *gorm.DB, live LiveReader, userID st
 func actionsOf(s Subscription, st Standing) []string {
 	if s.PendingPayment != nil {
 		// Other changes wait until the payment is completed or expires.
+		// Canceling stays available: the billing module voids the pending
+		// invoice first and refuses (409 subscription_change_pending) if
+		// it was paid in the meantime.
+		if s.State == StateTrialing || s.State == StateActive {
+			return []string{ActionCompletePayment, ActionCancel, ActionManagePaymentMethod}
+		}
 		return []string{ActionCompletePayment, ActionManagePaymentMethod}
 	}
 	if st.Plan == string(domain.PlanLifetime) {

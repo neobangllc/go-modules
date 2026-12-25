@@ -33,12 +33,12 @@ test("lifetime disables upgrades; an unknown state waits", () => {
   assert.equal(subscriptionUpgradeAction(undefined), "loading");
 });
 
-test("a pending payment leaves only finishing it or changing the card", () => {
+test("a pending payment leaves only finishing it, changing the card or canceling", () => {
   const pending = accountSubscription("trialing", {
     pending_payment: { reason: "end_trial", expires_at: null, amount: 4900, currency: "usd" },
     actions: ["start_paid_now", "change_plan", "cancel", "complete_payment", "manage_payment_method"],
   });
-  assert.deepEqual(subscriptionActions(pending), ["complete_payment", "manage_payment_method"]);
+  assert.deepEqual(subscriptionActions(pending), ["cancel", "complete_payment", "manage_payment_method"]);
   assert.equal(canSubscription(pending, "start_paid_now"), false);
   assert.equal(subscriptionUpgradeAction(pending), null);
   assert.equal(paymentAttention(pending), "pending");

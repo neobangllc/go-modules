@@ -166,7 +166,20 @@ test("lost cancellation response can be retried without a duplicate write", asyn
   assert.equal(cancels, 1);
 });
 
-test("pending payment and stale sessions cannot trigger cancellation writes", async () => {
+test("a pending payment alone is canceled by the server, which voids its invoice first", async () => {
+  let snapshot: SubscriptionView = { ...pro, status: "trialing", pending_payment: { amount_due: 4500, currency: "usd" } };
+  const calls: string[] = [];
+  const result = await cancelRenewalForSubscription({
+    load: async () => { calls.push("read"); return snapshot; },
+    removeSchedule: async () => { calls.push("remove schedule"); },
+    cancel: async () => { calls.push("cancel"); snapshot = { ...pro, status: "trialing", cancel_at_period_end: true, pending_payment: null }; },
+    current: () => true
+  });
+  assert.equal(result?.state, "canceled");
+  assert.deepEqual(calls, ["read", "cancel", "read"]);
+});
+
+test("pending payment with a schedule and stale sessions cannot trigger cancellation writes", async () => {
   let writes = 0;
   const write = async () => { writes++; };
   const deps = { load: async () => ({ ...scheduled, pending_payment: { amount_due: 4500, currency: "usd" } }), removeSchedule: write, cancel: write, current: () => true };

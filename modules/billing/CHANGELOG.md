@@ -7,6 +7,48 @@ top-level [VERSIONING.md](../../VERSIONING.md).
 
 ## [Unreleased]
 
+### Changed
+
+- **`SubscriptionService.Cancel` cancels a subscription with a pending
+  payment instead of refusing it.** A change waiting for its payment
+  (`PendingPayment`: ending the trial early, or an upgrade whose charge
+  failed) used to return `ErrPendingSubscriptionChange`. Now, when the
+  provider implements the new `port.SingleInvoiceVoider` (Stripe does), that
+  change's open invoice (the subscription's latest invoice) is voided first,
+  and no other invoice is touched. Stripe then drops the pending update
+  (verified in the Stripe sandbox, 2026-12-25). The subscription is read again
+  and canceled with the requested mode. Nothing is canceled, and
+  `ErrPendingSubscriptionChange` is returned (HTTP 409, reason
+  `subscription_change_pending`, so the client reloads), when that read shows
+  any of these:
+  - the invoice was paid in the meantime (status, price, period start or
+    trial end changed);
+  - the payment is still pending;
+  - a schedule appeared.
+
+  A failed void or read returns that failure and cancels nothing. Providers
+  without `SingleInvoiceVoider` keep the old refusal, and a scheduled change
+  still blocks cancellation.
+- **`Cancel` stores the subscription right after canceling.** When a
+  `SubscriptionRepository` is attached (`WithSubscriptions`), the
+  subscription is read back from the provider and stored with
+  `UpsertSnapshot` (event id `cancel:<subscription id>`), so hosts that read
+  or cache the stored row see `cancel_at_period_end` before the webhook
+  arrives. A failed store returns an error (repeating the cancel is safe); a
+  failed read-back only logs a warning and stores nothing.
+- **`SubscriptionService.Reactivate` returns `ErrPendingSubscriptionChange`
+  while a payment is pending**, instead of renewing a subscription whose
+  change is still unpaid. After a successful resume it also reads the
+  subscription back and stores it (event id `reactivate:<subscription id>`),
+  so a cancellation stored by `Cancel` is never left behind when the resume
+  webhook carries an older timestamp. No storage changes.
+
+### Added
+
+- `port.SingleInvoiceVoider` (`VoidInvoice(ctx, invoiceID) (voided bool, err error)`),
+  implemented by the Stripe provider: voids one invoice, and an invoice
+  already void or paid meanwhile reports `false` without an error.
+
 ### Fixed
 
 - **Renewals and plan changes charge the card the customer switched to.**

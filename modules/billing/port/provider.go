@@ -140,6 +140,15 @@ type InvoiceVoider interface {
 	VoidOpenInvoices(ctx context.Context, providerSubscriptionID string) (int, error)
 }
 
+// SingleInvoiceVoider is an optional provider capability: void one invoice.
+// It reports voided=false without an error when the invoice was already void
+// or paid by the time the provider handled the request. SubscriptionService.Cancel
+// uses it to discard a pending payment (voiding its invoice drops the
+// provider's pending update) before canceling, touching no other invoice.
+type SingleInvoiceVoider interface {
+	VoidInvoice(ctx context.Context, providerInvoiceID string) (voided bool, err error)
+}
+
 // ScheduledChangeCanceler is an optional provider capability.
 type ScheduledChangeCanceler interface {
 	CancelScheduledChange(ctx context.Context, subscriptionID string) error

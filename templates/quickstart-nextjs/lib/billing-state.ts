@@ -50,8 +50,8 @@ export type AccountSubscription = {
   actions: SubscriptionAction[];
 };
 
-/** While a payment is pending, only finishing it (or changing the card) is offered. */
-const PENDING_ACTIONS: SubscriptionAction[] = ["complete_payment", "manage_payment_method"];
+/** While a payment is pending, only finishing it, changing the card or canceling (which voids the pending invoice) is offered. */
+const PENDING_ACTIONS: SubscriptionAction[] = ["complete_payment", "cancel", "manage_payment_method"];
 
 /** The actions the backend offers, as the pages may show them. */
 export function subscriptionActions(subscription: AccountSubscription | null | undefined): SubscriptionAction[] {

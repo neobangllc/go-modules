@@ -76,7 +76,7 @@ func TestSubscriptionOf(t *testing.T) {
 		{"paid-canceled", "active_canceled", "pro", "pro", []string{ActionResume, ActionManagePaymentMethod}, nil},
 		{"overdue", "past_due", "starter", "free", []string{ActionUpdatePaymentAndPay, ActionCancelNow},
 			&domain.SubscriptionSnapshot{OpenInvoice: &domain.OpenInvoice{HostedURL: "https://invoice.stripe.com/i/in_o", CreatedAt: &issued}}},
-		{"pending", "trialing", "starter", "starter", []string{ActionCompletePayment, ActionManagePaymentMethod},
+		{"pending", "trialing", "starter", "starter", []string{ActionCompletePayment, ActionCancel, ActionManagePaymentMethod},
 			&domain.SubscriptionSnapshot{PendingPayment: &domain.PendingPayment{ExpiresAt: &expires, InvoiceURL: "https://invoice.stripe.com/i/in_p", AmountDue: 4900, Currency: "usd"}}},
 		{"ended", "free", "", "free", []string{ActionSubscribe}, nil},
 	}

@@ -503,9 +503,26 @@ func (p *Provider) VoidOpenInvoices(ctx context.Context, subID string) (int, err
 	}
 	n, err := p.voidOpenInvoices(ctx, subID)
 	if err == nil && n > 0 {
-		slog.InfoContext(ctx, "stripe: voided open invoices of ended subscription", "subscription_id", subID, "voided_invoices", n)
+		slog.InfoContext(ctx, "stripe: voided open invoices", "subscription_id", subID, "voided_invoices", n)
 	}
 	return n, err
+}
+
+// VoidInvoice voids one invoice (port.SingleInvoiceVoider). An invoice that
+// is already void or was paid meanwhile reports false without an error.
+func (p *Provider) VoidInvoice(ctx context.Context, invoiceID string) (bool, error) {
+	if !p.cfg.Enabled {
+		return false, domain.ErrProviderDisabled
+	}
+	invoiceID = strings.TrimSpace(invoiceID)
+	if invoiceID == "" {
+		return false, fmt.Errorf("%w: invoice_id required", domain.ErrInvalidInput)
+	}
+	voided, err := p.voidInvoice(ctx, invoiceID)
+	if err == nil && voided {
+		slog.InfoContext(ctx, "stripe: voided invoice", "invoice_id", invoiceID)
+	}
+	return voided, err
 }
 
 // voidOpenInvoices voids every open or uncollectible invoice of the
