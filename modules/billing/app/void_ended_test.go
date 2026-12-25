@@ -15,11 +15,15 @@ import (
 type voidingProvider struct {
 	*mockProvider
 	voided []string
+	n      *int
 	err    error
 }
 
 func (p *voidingProvider) VoidOpenInvoices(_ context.Context, subID string) (int, error) {
 	p.voided = append(p.voided, subID)
+	if p.n != nil {
+		return *p.n, p.err
+	}
 	return 1, p.err
 }
 
@@ -69,5 +73,22 @@ func TestWebhook_VoidFailureLeavesEventForRetry(t *testing.T) {
 	}
 	if repo.rows["evt_deleted"].Processed {
 		t.Fatal("event marked processed although voiding failed")
+	}
+}
+
+// The immediate cancellation already voided the invoices (Orca #107): the
+// provider voids nothing and reports no error, and the event is done instead
+// of being left for retry.
+func TestWebhook_SubscriptionDeletedAfterInvoicesAlreadyVoided(t *testing.T) {
+	zero := 0
+	prov := &voidingProvider{mockProvider: newMockProvider(), n: &zero}
+	prov.parseResult = endedSubscriptionEvent("evt_deleted", "deleted")
+	repo := newMockRepo()
+	svc := NewWebhookService(prov, repo, &mockSubscriptionRepo{}, &mockResolver{}, newMockBus())
+	if _, err := svc.Process(context.Background(), nil, "sig"); err != nil {
+		t.Fatalf("Process: %v", err)
+	}
+	if len(prov.voided) != 1 || !repo.rows["evt_deleted"].Processed {
+		t.Fatalf("voided = %v processed = %v", prov.voided, repo.rows["evt_deleted"].Processed)
 	}
 }

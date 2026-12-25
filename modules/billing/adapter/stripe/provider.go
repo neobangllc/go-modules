@@ -431,10 +431,15 @@ func (p *Provider) CancelSubscription(ctx context.Context, subID string, mode do
 }
 
 // CancelSubscriptionNow ends the subscription at once without a final
-// invoice or proration, then voids its invoices that are still open so the
-// customer can no longer be charged for them. Stripe stops retrying an open
-// invoice when the subscription is canceled but leaves it payable
-// (verified in the Stripe sandbox, 2026-12-20).
+// invoice or proration, then voids its unpaid (open or uncollectible)
+// invoices so the customer can no longer be charged for them. Stripe stops
+// retrying an open invoice when the subscription is canceled but leaves it
+// payable (verified in the Stripe sandbox, 2026-12-20). A draft invoice is
+// left alone: Stripe turns its auto_advance off on cancellation, so it is
+// never finalized, charged or payable (verified in the Stripe sandbox,
+// 2026-12-23). Once Stripe has canceled the subscription a void failure is
+// only logged; the customer.subscription.deleted webhook voids the invoices
+// too and is retried until it succeeds.
 func (p *Provider) CancelSubscriptionNow(ctx context.Context, subID string) (*domain.SubscriptionSnapshot, error) {
 	if !p.cfg.Enabled {
 		return nil, domain.ErrProviderDisabled
@@ -467,9 +472,13 @@ func (p *Provider) CancelSubscriptionNow(ctx context.Context, subID string) (*do
 			return nil, fmt.Errorf("stripe: cancel subscription now: %w", err)
 		}
 	}
+	// The subscription is canceled at this point, so a void failure must not
+	// fail the cancellation: the customer.subscription.deleted webhook voids
+	// the same invoices and is retried until it succeeds.
 	voided, err := p.voidOpenInvoices(ctx, subID)
 	if err != nil {
-		return nil, err
+		slog.ErrorContext(ctx, "stripe: void unpaid invoices after immediate cancellation failed; left to the subscription deleted webhook",
+			"subscription_id", subID, "error", err)
 	}
 	slog.InfoContext(ctx, "stripe: subscription canceled immediately", "subscription_id", subID, "voided_invoices", voided)
 	snap := p.snapshotFromSubscription(current)
@@ -479,9 +488,11 @@ func (p *Provider) CancelSubscriptionNow(ctx context.Context, subID string) (*do
 	return snap, nil
 }
 
-// VoidOpenInvoices voids every open invoice of the subscription
-// (port.InvoiceVoider). Stripe stops retrying the open invoice of a canceled
-// subscription but leaves it payable.
+// VoidOpenInvoices voids every unpaid (open or uncollectible) invoice of the
+// subscription (port.InvoiceVoider). Stripe stops retrying the open invoice
+// of a canceled subscription but leaves it payable. Invoices that are already
+// void (for example voided by a concurrent immediate cancellation) count as
+// done, so the call is safe to repeat.
 func (p *Provider) VoidOpenInvoices(ctx context.Context, subID string) (int, error) {
 	if !p.cfg.Enabled {
 		return 0, domain.ErrProviderDisabled
@@ -497,30 +508,68 @@ func (p *Provider) VoidOpenInvoices(ctx context.Context, subID string) (int, err
 	return n, err
 }
 
-// voidOpenInvoices voids every open invoice of the subscription.
+// voidOpenInvoices voids every open or uncollectible invoice of the
+// subscription and returns how many it voided. The immediate cancellation and
+// the customer.subscription.deleted webhook both void the same invoices, so
+// an invoice voided by the other side in between is not an error: when Stripe
+// rejects a void, the invoice is read again and a void (or paid) invoice
+// counts as done.
 func (p *Provider) voidOpenInvoices(ctx context.Context, subID string) (int, error) {
-	params := &stripesdk.InvoiceListParams{
-		Subscription: stripesdk.String(subID),
-		Status:       stripesdk.String(string(stripesdk.InvoiceStatusOpen)),
-	}
-	params.Context = ctx
-	params.Limit = stripesdk.Int64(100)
 	var ids []string
-	iter := invoice.List(params)
-	for iter.Next() {
-		if inv := iter.Invoice(); inv != nil && inv.ID != "" {
-			ids = append(ids, inv.ID)
+	for _, status := range []stripesdk.InvoiceStatus{stripesdk.InvoiceStatusOpen, stripesdk.InvoiceStatusUncollectible} {
+		params := &stripesdk.InvoiceListParams{
+			Subscription: stripesdk.String(subID),
+			Status:       stripesdk.String(string(status)),
+		}
+		params.Context = ctx
+		params.Limit = stripesdk.Int64(100)
+		iter := invoice.List(params)
+		for iter.Next() {
+			if inv := iter.Invoice(); inv != nil && inv.ID != "" {
+				ids = append(ids, inv.ID)
+			}
+		}
+		if err := iter.Err(); err != nil {
+			return 0, fmt.Errorf("stripe: list %s invoices: %w", status, err)
 		}
 	}
-	if err := iter.Err(); err != nil {
-		return 0, fmt.Errorf("stripe: list open invoices: %w", err)
-	}
+	// One invoice that cannot be voided must not keep the others payable,
+	// so every invoice is tried and the failures are returned together.
+	voided := 0
+	var errs []error
 	for _, id := range ids {
-		if _, err := invoice.VoidInvoice(id, &stripesdk.InvoiceVoidInvoiceParams{Params: stripesdk.Params{Context: ctx}}); err != nil {
-			return 0, fmt.Errorf("stripe: void invoice %s: %w", id, err)
+		done, err := p.voidInvoice(ctx, id)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if done {
+			voided++
 		}
 	}
-	return len(ids), nil
+	return voided, errors.Join(errs...)
+}
+
+// voidInvoice voids one invoice. It reports false without an error when the
+// invoice was already void or paid by the time Stripe handled the request.
+func (p *Provider) voidInvoice(ctx context.Context, id string) (bool, error) {
+	_, voidErr := invoice.VoidInvoice(id, &stripesdk.InvoiceVoidInvoiceParams{Params: stripesdk.Params{Context: ctx}})
+	if voidErr == nil {
+		return true, nil
+	}
+	inv, err := invoice.Get(id, &stripesdk.InvoiceParams{Params: stripesdk.Params{Context: ctx}})
+	if err != nil {
+		return false, fmt.Errorf("stripe: void invoice %s: %w (re-read failed: %v)", id, voidErr, err)
+	}
+	switch inv.Status {
+	case stripesdk.InvoiceStatusVoid:
+		return false, nil
+	case stripesdk.InvoiceStatusPaid:
+		slog.InfoContext(ctx, "stripe: invoice was paid before it could be voided", "invoice_id", id)
+		return false, nil
+	default:
+		return false, fmt.Errorf("stripe: void invoice %s (status %s): %w", id, inv.Status, voidErr)
+	}
 }
 
 func (p *Provider) ChangeSubscription(ctx context.Context, subID string, in domain.SubscriptionChangeInput) (*domain.SubscriptionSnapshot, error) {

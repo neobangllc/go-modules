@@ -122,6 +122,8 @@ func TestCancelSubscriptionNow_CancelsAndVoidsOpenInvoices(t *testing.T) {
 				"id": "sub_pd", "object": "subscription", "payment_settings": map[string]any{"save_default_payment_method": "on_subscription"}, "customer": "cus_1", "status": "canceled",
 				"items": map[string]any{"data": []any{map[string]any{"id": "si_1", "price": map[string]any{"id": "price_starter_m"}}}},
 			})
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/invoices" && r.URL.Query().Get("status") == "uncollectible":
+			_ = json.NewEncoder(w).Encode(map[string]any{"object": "list", "has_more": false, "url": "/v1/invoices", "data": []any{}})
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/invoices":
 			listQuery = r.URL.Query()
 			_ = json.NewEncoder(w).Encode(map[string]any{
@@ -297,6 +299,8 @@ func TestVoidOpenInvoices_VoidsTheSubscriptionsOpenInvoices(t *testing.T) {
 	p := stripeMock(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/invoices" && r.URL.Query().Get("status") == "uncollectible":
+			_ = json.NewEncoder(w).Encode(map[string]any{"object": "list", "has_more": false, "url": "/v1/invoices", "data": []any{}})
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/invoices":
 			listQuery = r.URL.Query()
 			_ = json.NewEncoder(w).Encode(map[string]any{"object": "list", "has_more": false, "url": "/v1/invoices",

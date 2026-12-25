@@ -215,7 +215,9 @@ func (s *WebhookService) processParsed(ctx context.Context, parsed *port.Webhook
 // invoice of an ended subscription must not stay payable: paying it would
 // neither restore the subscription nor grant anything. Stripe cancels a
 // subscription after the last failed retry without voiding its invoice.
-// A failure leaves the event unprocessed, so the provider's retry voids them.
+// An immediate cancellation voids the same invoices; the provider treats an
+// invoice that is already void as done. A failure leaves the event
+// unprocessed, so the provider's retry voids them.
 func (s *WebhookService) voidEndedSubscriptionInvoices(ctx context.Context, env event.Envelope) error {
 	if env.Kind != event.KindSubscriptionCanceled {
 		return nil
