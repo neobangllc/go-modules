@@ -9,6 +9,33 @@ top-level [VERSIONING.md](../../VERSIONING.md).
 
 ### Fixed
 
+- **Renewals and plan changes charge the card the customer switched to.**
+  Stripe charges a subscription with the subscription's own card
+  (`default_payment_method`) before the customer's default card. Paying an
+  invoice on the hosted invoice page, or changing the card in the customer
+  portal, only changed the customer's card, so later charges kept using the
+  old one while the billing page showed the new one.
+  - Subscriptions now get `payment_settings.save_default_payment_method=on_subscription`,
+    so the card that pays any of their invoices becomes the subscription's
+    card. It is set on `customer.subscription.created` (every new
+    subscription, Checkout ones included; skipped when the payload already
+    shows it on) and `invoice.payment_failed` webhooks (best effort: a
+    provider error is logged and the event still completes),
+    and before `EndTrialNow` and `ChangeSubscription` charge (in a request of
+    its own; Stripe rejects it together with `pending_if_incomplete`).
+    Existing subscriptions get it at their next such event; no backfill.
+  - A `customer.updated` webhook that changes
+    `invoice_settings.default_payment_method` copies the customer's current
+    default card onto each of its subscriptions that has not ended. A failure
+    leaves the event unprocessed for the provider's retry.
+  - Both webhook syncs only touch subscriptions whose price is one of the
+    configured plan prices, so other products sharing the Stripe account are
+    left alone. **Hosts must add
+    `customer.updated` to the Stripe webhook endpoint's events.**
+  - `GET /stripe/subscription` `payment_method` now shows the card the next
+    charge uses: the subscription's card (`default_payment_method`, then
+    `default_source`), then the customer's (`invoice_settings.default_payment_method`,
+    then `default_source`). The response shape is unchanged.
 - **Voiding unpaid invoices is idempotent.** An immediate cancellation of an
   overdue subscription and the `customer.subscription.deleted` webhook it
   triggers both void the same invoices; whichever came second got Stripe's
@@ -24,6 +51,15 @@ top-level [VERSIONING.md](../../VERSIONING.md).
   their payment link. Draft invoices are left alone: Stripe turns their
   `auto_advance` off when the subscription is canceled, so they are never
   finalized or charged (verified in the Stripe sandbox).
+
+### Added
+
+- Optional `port.PaymentMethodSyncer` (`EnsureSubscriptionSavesPaymentMethod`,
+  `SyncCustomerDefaultPaymentMethod`), implemented by `adapter/stripe.Provider`.
+- `port.WebhookParseResult.SavePaymentMethodSubscriptionID` and
+  `DefaultPaymentMethodChangedCustomerID`.
+- `domain.SubscriptionSnapshot.PaymentMethod`: the card set on the
+  subscription, filled by `adapter/stripe.Provider.GetSubscription`.
 
 ### Changed
 

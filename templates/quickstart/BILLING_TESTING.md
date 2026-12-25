@@ -188,7 +188,7 @@ stripe listen --forward-to localhost:8080/api/v1/stripe/webhook
 
 4. 按实现启用并观察 `checkout.session.completed`、异步成功／失败、过期，
    `invoice.paid` / `invoice.payment_failed`，`customer.subscription.created` /
-   `updated` / `deleted`；验证退款、拒付时再启用对应事件。
+   `updated` / `deleted`，`customer.updated`（门户换卡同步到订阅）；验证退款、拒付时再启用对应事件。
 5. 创建独立测试账号：升级、降级、取消、失败恢复、credits、Lifetime 分开测试，
    避免上一个场景留下的 Schedule 干扰下一个场景。
 6. 成功卡可用 `4242 4242 4242 4242`；拒付和需要认证的卡从

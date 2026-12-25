@@ -59,6 +59,7 @@ func (s *QueryService) GetSubscription(ctx context.Context, userID string) (*Sub
 			if snap == nil {
 				return nil, fmt.Errorf("billing: provider returned no snapshot for subscription %q", cust.ProviderSubscriptionID)
 			}
+			view.PaymentMethod = snap.PaymentMethod
 			view.ScheduledChange = snap.ScheduledChange
 			view.PendingPayment = snap.PendingPayment
 			view.OpenInvoice = snap.OpenInvoice
@@ -80,7 +81,9 @@ func (s *QueryService) GetSubscription(ctx context.Context, userID string) (*Sub
 		view.Plan = domain.PlanLifetime
 		view.Status = domain.StatusActive
 	}
-	if cust.ProviderCustomerID != "" {
+	// Show the card the next charge uses: the subscription's own card wins
+	// over the customer's default card (Stripe charges it first).
+	if view.PaymentMethod == nil && cust.ProviderCustomerID != "" {
 		if card, err := s.provider.GetDefaultPaymentMethod(ctx, cust.ProviderCustomerID); err == nil {
 			view.PaymentMethod = card
 		}

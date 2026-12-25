@@ -30,13 +30,14 @@ func TestEndTrialNow_PaymentFailedKeepsTrialWithPendingUpdate(t *testing.T) {
 		switch r.Method {
 		case http.MethodGet:
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"id":             "sub_fail",
-				"object":         "subscription",
-				"customer":       "cus_1",
-				"status":         "trialing",
-				"trial_end":      trialEnd,
-				"latest_invoice": latestInvoice,
-				"items":          map[string]any{"data": []any{map[string]any{"id": "si_1", "price": map[string]any{"id": "price_starter_m"}}}},
+				"id":               "sub_fail",
+				"object":           "subscription",
+				"payment_settings": map[string]any{"save_default_payment_method": "on_subscription"},
+				"customer":         "cus_1",
+				"status":           "trialing",
+				"trial_end":        trialEnd,
+				"latest_invoice":   latestInvoice,
+				"items":            map[string]any{"data": []any{map[string]any{"id": "si_1", "price": map[string]any{"id": "price_starter_m"}}}},
 			})
 		case http.MethodPost:
 			updateForm = readForm(t, r)
@@ -44,6 +45,7 @@ func TestEndTrialNow_PaymentFailedKeepsTrialWithPendingUpdate(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"id":                   "sub_fail",
 				"object":               "subscription",
+				"payment_settings":     map[string]any{"save_default_payment_method": "on_subscription"},
 				"customer":             "cus_1",
 				"status":               "trialing",
 				"currency":             "usd",
@@ -111,13 +113,13 @@ func TestCancelSubscriptionNow_CancelsAndVoidsOpenInvoices(t *testing.T) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/subscriptions/sub_pd":
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"id": "sub_pd", "object": "subscription", "customer": "cus_1", "status": "past_due",
+				"id": "sub_pd", "object": "subscription", "payment_settings": map[string]any{"save_default_payment_method": "on_subscription"}, "customer": "cus_1", "status": "past_due",
 				"items": map[string]any{"data": []any{map[string]any{"id": "si_1", "price": map[string]any{"id": "price_starter_m"}}}},
 			})
 		case r.Method == http.MethodDelete && r.URL.Path == "/v1/subscriptions/sub_pd":
 			cancelForm = readForm(t, r)
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"id": "sub_pd", "object": "subscription", "customer": "cus_1", "status": "canceled",
+				"id": "sub_pd", "object": "subscription", "payment_settings": map[string]any{"save_default_payment_method": "on_subscription"}, "customer": "cus_1", "status": "canceled",
 				"items": map[string]any{"data": []any{map[string]any{"id": "si_1", "price": map[string]any{"id": "price_starter_m"}}}},
 			})
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/invoices" && r.URL.Query().Get("status") == "uncollectible":

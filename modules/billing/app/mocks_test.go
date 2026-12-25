@@ -39,6 +39,7 @@ type mockProvider struct {
 	endTrialErr            error
 	endTrialPreview        *domain.EndTrialPreview
 	endTrialPreviewErr     error
+	defaultCard            *domain.PaymentMethodCard
 
 	cancelCalls              int
 	cancelNowCalls           int
@@ -196,7 +197,7 @@ func (m *mockProvider) GetSubscription(ctx context.Context, subID string) (*doma
 }
 
 func (m *mockProvider) GetDefaultPaymentMethod(ctx context.Context, customerID string) (*domain.PaymentMethodCard, error) {
-	return nil, nil
+	return m.defaultCard, nil
 }
 
 func (m *mockProvider) ListInvoices(ctx context.Context, customerID string, page, limit int) ([]domain.InvoiceItem, int, error) {
