@@ -198,7 +198,7 @@ func sourceCard(src *stripesdk.PaymentSource) *domain.PaymentMethodCard {
 	return &domain.PaymentMethodCard{
 		Brand:    string(src.Card.Brand),
 		Last4:    src.Card.Last4,
-		ExpMonth: int64(src.Card.ExpMonth),
-		ExpYear:  int64(src.Card.ExpYear),
+		ExpMonth: src.Card.ExpMonth,
+		ExpYear:  src.Card.ExpYear,
 	}
 }
